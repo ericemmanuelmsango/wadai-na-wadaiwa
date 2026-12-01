@@ -10,7 +10,7 @@
   const KEY = "ee_buddy_off";
   const reduce = window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches;
   const css = `
-  #eeb{position:fixed;bottom:10px;left:0;z-index:90;width:66px;height:126px;pointer-events:none;transition:left 0s linear}
+  #eeb{position:fixed;top:0;left:0;z-index:95;width:66px;height:126px;pointer-events:none;will-change:transform}
   #eeb .eeb-body{position:absolute;inset:0;cursor:pointer;pointer-events:auto;transform-origin:50% 100%}
   #eeb img{width:66px;height:auto;display:block;filter:drop-shadow(0 6px 8px rgba(11,27,48,.28));user-select:none;-webkit-user-drag:none}
   #eeb.walk .eeb-body{animation:eeb-hop .5s ease-in-out infinite}
@@ -22,6 +22,8 @@
   #eeb .eeb-dot{position:absolute;bottom:4px;left:-2px;width:12px;height:12px;border-radius:50%;border:2px solid #fff;pointer-events:none}
   #eeb-say{position:fixed;z-index:91;max-width:260px;background:#fff;color:#0e2a3f;border-radius:14px;padding:9px 12px;font:600 12.5px/1.35 system-ui,sans-serif;box-shadow:0 8px 26px rgba(11,27,48,.22);opacity:0;transform:translateY(6px);transition:opacity .25s,transform .25s;pointer-events:none}
   #eeb-say.on{opacity:1;transform:none}
+  #eeb-say.below:after{top:-7px;bottom:auto;border-top:0;border-bottom:7px solid #fff}
+  [data-theme=dark] #eeb-say.below:after{border-bottom-color:#1d2a3d}
   #eeb-say:after{content:"";position:absolute;bottom:-7px;left:var(--tail,24px);border:7px solid transparent;border-bottom:0;border-top-color:#fff}
   [data-theme=dark] #eeb-say{background:#1d2a3d;color:#e8eef7}
   [data-theme=dark] #eeb-say:after{border-top-color:#1d2a3d}
@@ -42,7 +44,7 @@
   @media print{#eeb,#eeb-say,#eeb-card,#eeb-show{display:none!important}}`;
 
   let el, body, img, say, card, badge, dot, showBtn;
-  let x = 30, dir = 1, target = null, pauseUntil = 0, sayUntil = 0, lastFrame = 0;
+  let x = 30, y = 9999, dir = 1, target = null, pauseUntil = 0, sayUntil = 0, lastFrame = 0;
   const queue = [], log = [];
   let seen = null, lastNet = null, lastPend = 0, lastHealth = 0, lowSeen = null, tick = 0;
 
@@ -81,7 +83,8 @@
     let L = 6;
     const sb = document.querySelector(".sidebar");
     if (sb) { const r = sb.getBoundingClientRect(); if (r.width > 0 && getComputedStyle(sb).display !== "none" && r.right < window.innerWidth * 0.6) L = r.right + 6; }
-    return { L, R: window.innerWidth - 76 };
+    const top = document.querySelector(".topbar"); const T = top ? Math.max(6, top.getBoundingClientRect().bottom + 6) : 6;
+    return { L, R: window.innerWidth - 76, T, B: window.innerHeight - 136 };
   }
 
   /* ---------- kutembea ---------- */
@@ -91,29 +94,34 @@
     const dt = Math.min(64, t - (lastFrame || t)); lastFrame = t;
     const hide = busy() || el.dataset.locked === "1";
     el.style.opacity = hide ? "0" : ""; el.style.pointerEvents = hide ? "none" : "";
-    const { L, R } = bounds();
-    if (x < L) x = L; if (x > R) x = R;
+    const { L, R, T, B } = bounds();
+    if (x < L) x = L; if (x > R) x = R; if (y > B) y = B; if (y < T) y = Math.min(T, B);
     const now = Date.now();
     if (reduce || card || now < pauseUntil || now < sayUntil) {
       if (!el.classList.contains("happy")) el.className = el.className.replace(/\b(walk|idle)\b/g, "").trim() + " idle";
     } else {
-      if (target == null || Math.abs(target - x) < 3) {
-        if (target != null) { target = null; pauseUntil = now + 2500 + Math.random() * 5000; return; }
-        target = L + Math.random() * Math.max(0, R - L);
+      // anatembea SKRINI NZIMA: kila safari ni sehemu mpya (juu/chini/kushoto/kulia)
+      if (!target || Math.hypot(target.x - x, target.y - y) < 4) {
+        if (target) { target = null; pauseUntil = now + 1800 + Math.random() * 4200; return; }
+        target = { x: L + Math.random() * Math.max(0, R - L), y: T + Math.random() * Math.max(0, B - T) };
       }
-      dir = target > x ? 1 : -1;
-      x += dir * 0.045 * dt;   // ~45px kwa sekunde
+      const dx = target.x - x, dy = target.y - y, d = Math.hypot(dx, dy) || 1, step = Math.min(d, 0.07 * dt);   // ~70px kwa sekunde
+      x += (dx / d) * step; y += (dy / d) * step;
+      if (Math.abs(dx) > 2) dir = dx > 0 ? 1 : -1;
       el.classList.toggle("flip", dir < 0);
       if (!el.classList.contains("happy")) el.className = el.className.replace(/\b(walk|idle)\b/g, "").trim() + " walk";
     }
-    el.style.left = x + "px";
+    el.style.transform = `translate(${x}px, ${y}px)`;
     placeBubble();
   }
   function placeBubble() {
     if (!say.classList.contains("on")) return;
     const w = say.offsetWidth || 220;
+    const h = say.offsetHeight || 50;
     let left = x + 33 - 24; left = Math.max(8, Math.min(left, window.innerWidth - w - 8));
-    say.style.left = left + "px"; say.style.bottom = "140px";
+    const above = y - h - 12 > 8;   // juu yake; akiwa juu kabisa, kiputo kinakaa chini yake
+    say.style.left = left + "px"; say.style.bottom = "auto"; say.style.top = (above ? y - h - 10 : y + 132) + "px";
+    say.classList.toggle("below", !above);
     say.style.setProperty("--tail", Math.max(12, Math.min(w - 20, x + 33 - left - 7)) + "px");
   }
 
@@ -221,6 +229,9 @@
     const st = status();
     const left = Math.max(10, Math.min(x - 20, window.innerWidth - 300));
     card.style.left = left + "px";
+    const ch = card.offsetHeight || 340;
+    card.style.bottom = "auto";
+    card.style.top = Math.max(8, Math.min(y - ch - 10 > 8 ? y - ch - 10 : y + 132, window.innerHeight - ch - 8)) + "px";
     const net = st.net === "live" ? "🟢 Live" : st.net === "offline" ? "🔴 Offline" : "⚪ Inaunganisha";
     card.innerHTML = `<h4>🐰 Msango — hali ya mfumo</h4>
       <div class="r"><span>Mtandao</span><b>${net}</b></div>

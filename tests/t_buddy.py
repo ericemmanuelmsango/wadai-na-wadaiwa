@@ -29,7 +29,7 @@ with sync_playwright() as pw:
     assert p.evaluate("getComputedStyle(document.getElementById('eeb')).opacity") == "0", "anaonekana kabla ya kuingia"
     p.fill("input[type=password]", "pw1234"); p.keyboard.press("Enter"); p.wait_for_timeout(3500)
     assert p.evaluate("getComputedStyle(document.getElementById('eeb')).opacity") == "1"
-    x0 = p.evaluate("document.getElementById('eeb').style.left")
+    x0 = p.evaluate("document.getElementById('eeb').style.transform")
     p.screenshot(path=OUT + "/buddy1.png")
     print("say:", p.inner_text("#eeb-say"))
     # mauzo mapya kutoka kifaa kingine
@@ -40,7 +40,7 @@ with sync_playwright() as pw:
     print(log)
     assert "Mauzo mapya: CHAIN ×4" in log and "inakaribia kuisha" in log, log
     p.screenshot(path=OUT + "/buddy2.png")
-    x1 = p.evaluate("document.getElementById('eeb').style.left"); print("moved", x0, "->", x1)
+    x1 = p.evaluate("document.getElementById('eeb').style.transform"); print("moved", x0, "->", x1); assert x0 != x1
     # mfiche
     p.click("#eeb-card button[data-a=hide]"); p.wait_for_timeout(300)
     assert p.evaluate("document.getElementById('eeb').style.display") == "none" and p.is_visible("#eeb-show")
