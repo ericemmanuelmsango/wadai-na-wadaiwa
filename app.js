@@ -30,7 +30,7 @@ if (CONFIG_IS_SET) {
   docRef = db.collection("wadai_na_wadaiwa").doc("data");
 }
 
-const APP_VERSION = "v58";
+const APP_VERSION = "v60";
 let STATE = { posSales: [], entries: [], products: [], stockItems: [], stockMovements: [], sales: [], deliveries: [], settings: { appPassword: null, reportsPassword: "eric1234" } };
 let STATE_LOADED = false;
 let AUTH_READY = false;
@@ -390,8 +390,11 @@ function startSplitListener() {
     STATE.posWholePrices = (docs.pos_settings && docs.pos_settings.wholePrices) || {};
     STATE.images = {}; Object.keys(docs).forEach((id) => { const d = docs[id]; if (id.startsWith("pimg_") && d && d.data) STATE.images[d.key || String(d.name || "").trim().toLowerCase()] = d.data; });
     UI.sync = { fromCache: snap.metadata.fromCache, pending: snap.metadata.hasPendingWrites, at: new Date() };
+    SPLIT_FIELDS.forEach((f) => mergeSetBase(f, result[f]));   // cloud ilivyo sasa = msingi wa kulinganisha mabadiliko
+    mergeOverlayPending(result);                              // mabadiliko ya kifaa hiki yasiyofika bado yabaki kwenye skrini
     applyCloudData(result);
     afterCloudUpdate();
+    if (!snap.metadata.fromCache && !window.__mergeFlushed) { window.__mergeFlushed = true; SPLIT_FIELDS.forEach((f) => mergeFlush(f)); }
     // Move anything still in the old single document into its own part-documents.
     if (!snap.metadata.fromCache && !snap.metadata.hasPendingWrites) {
       SPLIT_FIELDS.filter((f) => LEGACY_FIELDS[f]).forEach((f) => saveField(f));
@@ -504,11 +507,101 @@ function chunkList(list) {
   });
   return chunks;
 }
+/* =====================================================================
+   🔒 KUHIFADHI BILA KUFUTA KAZI YA VIFAA VINGINE
+   Zamani kila save iliandika ORODHA NZIMA ya kifaa hiki juu ya cloud. Kifaa chenye nakala ya zamani
+   (internet dhaifu, tab iliyoachwa wazi) kilifuta mzigo/mauzo yaliyoingizwa na kifaa kingine — ndiyo
+   "vitu vinapotea" na "nimepokea Dukani lakini Sales sivioni".
+   Sasa: kifaa kinahifadhi MABADILIKO yake tu (rekodi zilizoongezwa/kubadilishwa/kufutwa), na ndani ya
+   transaction kinasoma orodha ya cloud ilivyo SASA, kinaweka mabadiliko hayo juu yake, kisha kinaandika.
+   Internet ikikatika, mabadiliko yanakaa kwenye kifaa (localStorage) na kutumwa mtandao ukirudi.
+   ===================================================================== */
+const MERGE_BASE = {};      // field -> Map(id -> JSON) ya orodha ya cloud ilivyoonekana mara ya mwisho
+const MERGE_PENDING = {};   // field -> { ups: {id: rekodi}, dels: {id: true} } yasiyofika cloud bado
+const _mergeBusy = {};
+try { Object.assign(MERGE_PENDING, JSON.parse(localStorage.getItem("ee_pending") || "{}")); } catch (e) {}
+function mergePersist() { try { localStorage.setItem("ee_pending", JSON.stringify(MERGE_PENDING)); } catch (e) {} }
+function mergeHasPending(f) { const p = MERGE_PENDING[f]; return !!(p && (Object.keys(p.ups).length || Object.keys(p.dels).length)); }
+function mergeSetBase(f, list) { const m = new Map(); (list || []).forEach((x) => { if (x && x.id != null) m.set(String(x.id), JSON.stringify(x)); }); MERGE_BASE[f] = m; }
+// orodha ya cloud + mabadiliko ya kifaa hiki yasiyofika bado (ili yasipotee kwenye skrini yakisubiri)
+function mergeApply(list, p) {
+  if (!p) return list;
+  const seen = new Set();
+  const out = [];
+  (list || []).forEach((x) => {
+    const id = x && x.id != null ? String(x.id) : null;
+    if (id && p.dels[id]) return;
+    if (id && p.ups[id]) { seen.add(id); out.push(p.ups[id]); } else out.push(x);
+  });
+  Object.keys(p.ups).forEach((id) => { if (!seen.has(id)) out.push(p.ups[id]); });
+  return out;
+}
+function mergeOverlayPending(result) { SPLIT_FIELDS.forEach((f) => { if (mergeHasPending(f)) result[f] = mergeApply(result[f], MERGE_PENDING[f]); }); }
+function mergeFlush(f) {
+  if (_mergeBusy[f]) { _mergeBusy[f].again = true; return _mergeBusy[f].p; }
+  if (!mergeHasPending(f) || !colRef) return Promise.resolve();
+  const job = { again: false };
+  const sent = JSON.parse(JSON.stringify(MERGE_PENDING[f]));
+  let merged = null;
+  job.p = db.runTransaction(async (tx) => {
+    const n = Math.max(KNOWN_PARTS[f] || 0, 1) + 2;
+    const refs = []; for (let i = 0; i < n; i++) refs.push(colRef.doc(f + "__" + i));
+    const snaps = await Promise.all(refs.map((r) => tx.get(r)));
+    const parts = snaps.filter((s) => s.exists).map((s) => s.data()).sort((a, b) => a.part - b.part);
+    const of = parts.length ? parts[0].of : 0;
+    const server = parts.length ? [].concat(...parts.filter((p) => p.of === of).map((p) => p.items || [])) : (STATE[f] || []);
+    merged = mergeApply(server, sent);
+    const chunks = chunkList(merged);
+    chunks.forEach((items, i) => tx.set(colRef.doc(f + "__" + i), { part: i, of: chunks.length, items }));
+    for (let i = chunks.length; i < n; i++) if (snaps[i] && snaps[i].exists) tx.delete(refs[i]);
+    KNOWN_PARTS[f] = chunks.length;
+  }).then(() => {
+    // ondoa yaliyofika tu (kama rekodi ilibadilishwa tena wakati huu, ibaki ikisubiri)
+    const p = MERGE_PENDING[f];
+    if (p) {
+      Object.keys(sent.ups).forEach((id) => { if (p.ups[id] && JSON.stringify(p.ups[id]) === JSON.stringify(sent.ups[id])) delete p.ups[id]; });
+      Object.keys(sent.dels).forEach((id) => { delete p.dels[id]; });
+      mergePersist();
+    }
+    if (merged) mergeSetBase(f, merged);
+    onSaveSuccess();
+  }).catch((err) => {
+    onSaveError(err);
+    clearTimeout(_mergeBusy["t_" + f]);
+    _mergeBusy["t_" + f] = setTimeout(() => mergeFlush(f), 15000);   // jaribu tena mtandao ukirudi
+  }).finally(() => {
+    delete _mergeBusy[f];
+    if (job.again) mergeFlush(f);
+  });
+  _mergeBusy[f] = job;
+  return job.p;
+}
+window.addEventListener("online", () => setTimeout(() => SPLIT_FIELDS.forEach((f) => mergeFlush(f)), 1500));
+
 function saveField(f) {
   if (!docRef) return;
   if (f === "stockMovements") invalidateStock();
   if (STORAGE_MODE === "legacy" || !colRef) {
     return docRef.set({ [f]: STATE[f] }, { merge: true }).then(onSaveSuccess).catch(onSaveError);
+  }
+  // njia mpya: tuma mabadiliko tu (inahitaji kila rekodi iwe na id na orodha ya cloud ijulikane)
+  const local = STATE[f] || [];
+  if (MERGE_BASE[f] && !LEGACY_FIELDS[f] && local.every((x) => x && x.id != null)) {
+    const base = MERGE_BASE[f];
+    const p = MERGE_PENDING[f] || (MERGE_PENDING[f] = { ups: {}, dels: {} });
+    const here = new Set();
+    let changed = false;
+    local.forEach((x) => {
+      const id = String(x.id); here.add(id);
+      const js = JSON.stringify(x);
+      if (base.get(id) === js) { if (p.ups[id]) { delete p.ups[id]; changed = true; } }   // imerudi kama cloud
+      else if (JSON.stringify(p.ups[id]) !== js) { p.ups[id] = JSON.parse(js); delete p.dels[id]; changed = true; }
+    });
+    base.forEach((_, id) => { if (!here.has(id) && !p.dels[id]) { p.dels[id] = true; delete p.ups[id]; changed = true; } });
+    Object.keys(p.ups).forEach((id) => { if (!here.has(id)) { delete p.ups[id]; changed = true; } });
+    if (!changed && !mergeHasPending(f)) return Promise.resolve();
+    mergePersist();
+    return mergeFlush(f);
   }
   const chunks = chunkList(STATE[f] || []);
   const batch = db.batch();
@@ -3262,9 +3355,13 @@ function setSaleField(field, value) {
   if (TYPING_FIELDS.includes(field)) return;
   rerender();
 }
+function normName(s) { return String(s || "").trim().replace(/\s+/g, " ").toLowerCase(); }
+// jina lile lile (bila kujali herufi kubwa/nafasi za ziada); zikiwa mbili, chukua yenye stock zaidi
 function saleStockItem(f, name) {
-  const n = (name || "").trim().toLowerCase();
-  return STATE.stockItems.find((it) => it.name.toLowerCase() === n && (it.store || "dukani") === f.store);
+  const n = normName(name);
+  const all = STATE.stockItems.filter((it) => normName(it.name) === n && (it.store || "dukani") === f.store);
+  if (all.length < 2) return all[0];
+  return all.slice().sort((x, y) => qtyOf(y.id) - qtyOf(x.id))[0];
 }
 function saleRowHint(f, r) {
   if (!r.itemName.trim()) return "";
@@ -3334,7 +3431,7 @@ function salePickTiles(f) {
   const { list } = salePickItems(f);
   const inSale = {};
   f.rows.forEach((r) => { const k = r.itemName.trim().toLowerCase(); if (k) inSale[k] = (inSale[k] || 0) + (Number(r.qty) || 0); });
-  const shown = list.slice(0, 80);
+  const shown = list.slice(0, 400);
   return shown.length ? shown.map((i) => {
     const n = inSale[i.name.toLowerCase()] || 0;
     return `<button type="button" class="pick-tile${i.qty <= 0 ? " out" : ""}${n ? " on" : ""}" onclick="pickSaleItem('${i.id}')" ${i.qty <= 0 ? "disabled" : ""}>
@@ -5096,6 +5193,81 @@ function zeroStockCount(store) {
   return storeItems(store).filter((it) => isZeroStock(it)).length;
 }
 
+/* =====================================================================
+   🩺 UKAGUZI WA STOCK — inahakikisha kila kilichopokelewa kipo kwenye stock na kinaonekana Sales.
+   Inatafuta: mzigo uliopokelewa ambao bidhaa/idadi yake ilifutika (kifaa cha zamani kiliandika juu),
+   bidhaa zilizojirudia kwa jina moja (zinagawanya stock — Sales inaona "0"), majina yenye nafasi za ziada,
+   na bidhaa za stock zisizo kwenye orodha ya Products (bei). Haigusi mzigo uliofutwa makusudi
+   (ukifuta mzigo pamoja na stock, rekodi ya mzigo nayo inaondoka).
+   ===================================================================== */
+const STOCK_HEALTH_FROM = Date.parse("2026-10-16");   // baada ya stock kufutwa yote tarehe 15 Okt 2026
+function stockHealth() {
+  const items = new Map(STATE.stockItems.map((it) => [it.id, it]));
+  const moves = new Set(STATE.stockMovements.map((m) => m.id));
+  const missingItems = [], missingMoves = [];
+  (STATE.deliveries || []).forEach((d) => {
+    if (!(d.createdAt >= STOCK_HEALTH_FROM)) return;
+    (d.rows || []).forEach((r) => {
+      if (!r.itemId || !r.name) return;
+      if (!items.has(r.itemId) && !missingItems.some((x) => x.id === r.itemId)) missingItems.push({ id: r.itemId, name: String(r.name).trim(), store: d.store || "dukani" });
+      if (r.movementId && !moves.has(r.movementId) && Number(r.qty) > 0) missingMoves.push({ d, r });
+    });
+  });
+  const groups = {};
+  STATE.stockItems.forEach((it) => { const k = (it.store || "dukani") + "|" + normName(it.name); (groups[k] = groups[k] || []).push(it); });
+  const dups = Object.values(groups).filter((g) => g.length > 1);
+  const spaced = STATE.stockItems.filter((it) => it.name !== String(it.name || "").trim().replace(/\s+/g, " "));
+  const noProduct = STATE.stockItems.filter((it) => !productByName(it.name));
+  const total = missingItems.length + missingMoves.length + dups.length + spaced.length + noProduct.length;
+  return { missingItems, missingMoves, dups, spaced, noProduct, total };
+}
+function repairStock() {
+  const h = stockHealth();
+  if (!h.total) { UI.healthMsg = { ok: true, text: "✅ Stock iko sawa — hakuna cha kurekebisha." }; return rerender(); }
+  // a) rudisha bidhaa na idadi za mzigo uliopokelewa zilizofutika
+  h.missingItems.forEach((x) => STATE.stockItems.push({ id: x.id, name: x.name, category: guessCategory(x.name), lowStockLimit: null, store: x.store }));
+  h.missingMoves.forEach(({ d, r }) => STATE.stockMovements.push({ id: r.movementId, itemId: r.itemId, type: "in", qty: Number(r.qty), supplier: d.supplier, date: d.date, price: r.price != null ? r.price : null, deliveryId: d.id, restored: true }));
+  // b) safisha majina (nafasi za ziada)
+  STATE.stockItems = STATE.stockItems.map((it) => { const n = String(it.name || "").trim().replace(/\s+/g, " "); return n !== it.name ? { ...it, name: n } : it; });
+  // c) unganisha bidhaa zilizojirudia: zote zinaelekezwa kwenye moja (stock inajumlishwa)
+  let merged = 0;
+  const groups = {};
+  STATE.stockItems.forEach((it) => { const k = (it.store || "dukani") + "|" + normName(it.name); (groups[k] = groups[k] || []).push(it); });
+  Object.values(groups).filter((g) => g.length > 1).forEach((g) => {
+    const cnt = (id) => STATE.stockMovements.filter((m) => m.itemId === id).length;
+    const keep = g.slice().sort((a, b) => cnt(b.id) - cnt(a.id))[0];
+    const drop = new Set(g.filter((x) => x.id !== keep.id).map((x) => x.id));
+    const lim = g.map((x) => x.lowStockLimit).filter((v) => v != null && v !== "");
+    STATE.stockMovements = STATE.stockMovements.map((m) => (drop.has(m.itemId) ? { ...m, itemId: keep.id } : m));
+    STATE.sales = STATE.sales.map((x) => (drop.has(x.itemId) ? { ...x, itemId: keep.id } : x));
+    STATE.deliveries = STATE.deliveries.map((d) => (d.rows || []).some((r) => drop.has(r.itemId)) ? { ...d, rows: d.rows.map((r) => (drop.has(r.itemId) ? { ...r, itemId: keep.id } : r)) } : d);
+    STATE.stockItems = STATE.stockItems.filter((x) => !drop.has(x.id)).map((x) => (x.id === keep.id && (keep.lowStockLimit == null || keep.lowStockLimit === "") && lim.length ? { ...x, lowStockLimit: lim[0] } : x));
+    merged += drop.size;
+  });
+  // d) kila bidhaa ya stock iwe kwenye Products (bei inapatikana Sales/POS)
+  let added = 0;
+  STATE.stockItems.forEach((it) => { if (!productByName(it.name)) { STATE.products.push({ id: uid(), name: it.name, price: 0, buyPrice: it.buyPrice != null ? it.buyPrice : undefined }); added++; } });
+  invalidateStock();
+  saveStockItems(); saveStockMovements(); saveProducts(); saveSales(); saveDeliveries();
+  UI.healthMsg = { ok: true, text: `✅ Imerekebishwa: bidhaa ${h.missingItems.length} na idadi ${h.missingMoves.length} za mzigo zimerudishwa · ${merged} zilizojirudia zimeunganishwa · majina ${h.spaced.length} yamesafishwa · ${added} zimeongezwa Products.` };
+  rerender();
+}
+function stockHealthPanel() {
+  const h = stockHealth();
+  const msg = UI.healthMsg ? `<p class="settings-msg ${UI.healthMsg.ok ? "ok" : "err"}">${esc(UI.healthMsg.text)}</p>` : "";
+  if (!h.total) return msg;
+  const li = [];
+  if (h.missingItems.length) li.push(`📦 Bidhaa ${h.missingItems.length} zilipokelewa lakini zimepotea kwenye stock: ${h.missingItems.slice(0, 6).map((x) => esc(x.name)).join(", ")}${h.missingItems.length > 6 ? "…" : ""}`);
+  if (h.missingMoves.length) li.push(`🔢 Idadi ${h.missingMoves.length} za mzigo uliopokelewa hazipo kwenye stock: ${h.missingMoves.slice(0, 6).map((x) => esc(x.r.name) + " " + x.r.qty).join(", ")}${h.missingMoves.length > 6 ? "…" : ""}`);
+  if (h.dups.length) li.push(`👯 Bidhaa ${h.dups.length} zimejirudia kwa jina moja (stock imegawanyika): ${h.dups.slice(0, 6).map((g) => esc(g[0].name)).join(", ")}`);
+  if (h.spaced.length) li.push(`✏️ Majina ${h.spaced.length} yana nafasi za ziada`);
+  if (h.noProduct.length) li.push(`🏷️ Bidhaa ${h.noProduct.length} za stock hazipo kwenye Products (hazina bei)`);
+  return `<div class="panel" style="margin-top:12px;border:2px solid #f59e0b">
+    <h3 style="margin:0 0 6px">🩺 Ukaguzi wa stock — matatizo ${h.total}</h3>
+    <ul style="font-size:12.5px;margin:0 0 10px;padding-left:18px">${li.map((x) => `<li>${x}</li>`).join("")}</ul>
+    <button class="btn btn-primary" onclick="if(confirm('Rekebisha stock sasa? Mzigo uliopotea utarudishwa na bidhaa zilizojirudia zitaunganishwa.'))repairStock()">🛠️ Rekebisha sasa</button>
+    ${msg}</div>`;
+}
 function renderMainStorePage(store) {
   const label = store === "godown" ? "Godown" : "Dukani";
   const receiveOpen = UI.stockForm !== null && UI.stockForm.store === store;
@@ -5104,6 +5276,7 @@ function renderMainStorePage(store) {
   const lowItems = items.filter((it) => isLowStock(it) && !isZeroStock(it));
   const zeroItems = items.filter((it) => isZeroStock(it));
   return `
+  ${stockHealthPanel()}
   ${lowItems.length > 0 ? `
   <div class="reminder-bar">
     <div class="reminder-title">⚠️ Low Stock — ${label}</div>
@@ -5565,7 +5738,7 @@ function deleteMovement(id) {
 /* =====================================================================
    POKEA MZIGO — receive a supplier's delivery (many items at once)
    ===================================================================== */
-function newDeliveryRow() { return { id: uid(), name: "", price: "", qty: "", category: "" }; }
+function newDeliveryRow() { return { id: uid(), name: "", price: "", qty: "", category: "", limit: "" }; }
 function startReceiveStock(store) {
   UI.stockForm = { store, supplier: "", date: todayStr(), ref: "", note: "", rows: [newDeliveryRow(), newDeliveryRow(), newDeliveryRow()] };
   UI.deliveryMsg = null;
@@ -5574,10 +5747,10 @@ function startReceiveStock(store) {
 function deliveryRowTotal(r) { return (Number(r.price) || 0) * (Number(r.qty) || 0); }
 function deliveryRowHint(f, r) {
   if (!r.name.trim()) return "";
-  const item = storeItems(f.store).find((it) => it.name.toLowerCase() === r.name.trim().toLowerCase());
+  const item = storeItems(f.store).find((it) => normName(it.name) === normName(r.name));
   if (item) {
     const bp = buyPriceOf(item);
-    let t = `In stock: ${qtyOf(item.id)}${bp != null ? ` · last buying price ${fmt(bp)}` : ""}`;
+    let t = `In stock: ${qtyOf(item.id)}${bp != null ? ` · last buying price ${fmt(bp)}` : ""} · limit ${item.lowStockLimit != null && item.lowStockLimit !== "" ? item.lowStockLimit : "haijawekwa"}`;
     const p = Number(r.price);
     if (bp != null && p > 0 && p !== bp) t += ` · <strong style="color:${p > bp ? "#dc2636" : "var(--green)"}">${p > bp ? "▲ higher" : "▼ lower"} than last time</strong>`;
     return t;
@@ -5592,7 +5765,7 @@ function renderReceiveForm() {
   const f = UI.stockForm;
   const total = f.rows.reduce((s, r) => s + deliveryRowTotal(r), 0);
   const count = f.rows.filter((r) => r.name.trim() && Number(r.qty) > 0).length;
-  const cols = "grid-template-columns:1.6fr 1fr .6fr 1fr auto";
+  const cols = "grid-template-columns:1.6fr 1fr .6fr .7fr 1fr auto";
   return `
   <div class="entry-form" style="margin-top:12px">
     <label class="due-label">🚚 Supplier (aliyeleta mzigo)</label>
@@ -5609,13 +5782,14 @@ function renderReceiveForm() {
     </div>
     <div class="items-block" style="margin-top:6px">
       <div class="item-row item-row-head" style="${cols}">
-        <span>Item</span><span>Buying price</span><span>Qty</span><span>Total</span><span></span>
+        <span>Item</span><span>Buying price</span><span>Qty</span><span title="Stock ikifika idadi hii au chini, unapata tahadhari">Limit ⚠️</span><span>Total</span><span></span>
       </div>
       ${f.rows.map((r) => `
         <div class="item-row" style="${cols}">
           <input list="product-datalist" id="dr-name-${r.id}" class="field field-sm" placeholder="Item name" value="${esc(r.name)}" oninput="setDeliveryRow('${r.id}','name',this.value)" onchange="onDeliveryItemChange('${r.id}')">
           <input id="dr-price-${r.id}" class="field field-sm" type="text" inputmode="decimal" placeholder="Bei ya kununua" value="${esc(r.price)}" oninput="this.value=sanitizeNum(this.value);setDeliveryRow('${r.id}','price',this.value)">
           <input id="dr-qty-${r.id}" class="field field-sm" type="text" inputmode="numeric" placeholder="Qty" value="${esc(r.qty)}" oninput="this.value=sanitizeNum(this.value);setDeliveryRow('${r.id}','qty',this.value)">
+          <input id="dr-limit-${r.id}" class="field field-sm" type="text" inputmode="numeric" placeholder="Limit" title="Tahadhari stock ikifika idadi hii" value="${esc(r.limit || "")}" oninput="this.value=sanitizeNum(this.value);setDeliveryRow('${r.id}','limit',this.value)">
           <span class="item-line-total" id="lt-${r.id}">${fmt(deliveryRowTotal(r))}</span>
           ${f.rows.length > 1 ? `<button class="icon-btn" title="Remove row" onclick="removeDeliveryRow('${r.id}')">🗑️</button>` : `<span></span>`}
         </div>
@@ -5640,7 +5814,7 @@ function refreshDeliveryTotals(rowId) {
   if (r) {
     setText("lt-" + rowId, fmt(deliveryRowTotal(r)));
     const h = document.getElementById("drh-" + rowId);
-    if (h && r.name.trim() && storeItems(f.store).some((it) => it.name.toLowerCase() === r.name.trim().toLowerCase())) h.innerHTML = deliveryRowHint(f, r);
+    if (h && r.name.trim() && storeItems(f.store).some((it) => normName(it.name) === normName(r.name))) h.innerHTML = deliveryRowHint(f, r);
   }
   setText("gt-delivery", fmt(f.rows.reduce((s, x) => s + deliveryRowTotal(x), 0)));
   setText("gc-delivery", String(f.rows.filter((x) => x.name.trim() && Number(x.qty) > 0).length));
@@ -5650,7 +5824,7 @@ function setDeliveryRow(rowId, field, value) {
   const r = f.rows.find((x) => x.id === rowId);
   if (!r) return;
   r[field] = value;
-  if (field === "name" || field === "category") return;
+  if (field === "name" || field === "category" || field === "limit") return;
   refreshDeliveryTotals(rowId);
 }
 // When an item is picked, suggest the last buying price (you can change it).
@@ -5659,9 +5833,13 @@ function onDeliveryItemChange(rowId) {
   const r = f.rows.find((x) => x.id === rowId);
   if (!r) return;
   if (!r.price && r.name.trim()) {
-    const item = storeItems(f.store).find((it) => it.name.toLowerCase() === r.name.trim().toLowerCase());
+    const item = storeItems(f.store).find((it) => normName(it.name) === normName(r.name));
     const bp = item ? buyPriceOf(item) : (productByName(r.name) || {}).buyPrice;
     if (bp != null && bp !== "") r.price = String(Math.round(Number(bp)));
+  }
+  if (!r.limit && r.name.trim()) {   // limit iliyopo tayari kwa bidhaa hii — unaweza kuibadilisha hapa
+    const it = storeItems(f.store).find((x) => x.name.toLowerCase() === r.name.trim().toLowerCase());
+    if (it && it.lowStockLimit != null && it.lowStockLimit !== "") r.limit = String(it.lowStockLimit);
   }
   if (f.rows[f.rows.length - 1].id === rowId && r.name.trim()) f.rows.push(newDeliveryRow()); // always keep a spare empty row
   rerender();
@@ -5686,10 +5864,15 @@ function submitDelivery(andPrint) {
     const name = r.name.trim();
     const qty = Number(r.qty);
     const price = r.price !== "" ? Number(r.price) : null;
-    let item = storeItems(f.store).find((it) => it.name.toLowerCase() === name.toLowerCase());
+    const limit = String(r.limit || "").trim() !== "" && Number(r.limit) >= 0 ? String(Number(r.limit)) : null;
+    let item = storeItems(f.store).find((it) => normName(it.name) === normName(name));
     if (!item) {
-      item = { id: uid(), name, category: r.category || guessCategory(name), lowStockLimit: null, store: f.store };
+      item = { id: uid(), name, category: r.category || guessCategory(name), lowStockLimit: limit, store: f.store };
       STATE.stockItems.push(item);
+    } else if (limit != null && String(item.lowStockLimit ?? "") !== limit) {
+      const id = item.id;
+      STATE.stockItems = STATE.stockItems.map((it) => (it.id === id ? { ...it, lowStockLimit: limit } : it));
+      item = STATE.stockItems.find((it) => it.id === id);
     }
     const movementId = uid();
     STATE.stockMovements.push({ id: movementId, itemId: item.id, type: "in", qty, supplier, date, price, deliveryId });
