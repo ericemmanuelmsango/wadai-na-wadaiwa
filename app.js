@@ -30,7 +30,7 @@ if (CONFIG_IS_SET) {
   docRef = db.collection("wadai_na_wadaiwa").doc("data");
 }
 
-const APP_VERSION = "v63";
+const APP_VERSION = "v64";
 let STATE = { posSales: [], entries: [], products: [], stockItems: [], stockMovements: [], sales: [], deliveries: [], settings: { appPassword: null, reportsPassword: "eric1234" } };
 let STATE_LOADED = false;
 let AUTH_READY = false;
@@ -339,7 +339,7 @@ const LIVE = (function () {
     if (hiddenAt && Date.now() - hiddenAt > 20000) reconnect();   // app imerudi kwenye skrini → chukua mabadiliko mapya mara moja
   });
   window.addEventListener("online", () => setTimeout(reconnect, 500));
-  return { mark, reconnect };
+  return { mark, reconnect, since: () => cacheSince };
 })();
 
 function startSplitListener() {
@@ -394,7 +394,7 @@ function startSplitListener() {
     mergeOverlayPending(result);                              // mabadiliko ya kifaa hiki yasiyofika bado yabaki kwenye skrini
     applyCloudData(result);
     afterCloudUpdate();
-    if (!snap.metadata.fromCache && !window.__mergeFlushed) { window.__mergeFlushed = true; SPLIT_FIELDS.forEach((f) => mergeFlush(f)); }
+    if (!snap.metadata.fromCache && !window.__mergeFlushed) { window.__mergeFlushed = true; mergeFlush(); }
     // Move anything still in the old single document into its own part-documents.
     if (!snap.metadata.fromCache && !snap.metadata.hasPendingWrites) {
       SPLIT_FIELDS.filter((f) => LEGACY_FIELDS[f]).forEach((f) => saveField(f));
@@ -537,71 +537,101 @@ function mergeApply(list, p) {
   return out;
 }
 function mergeOverlayPending(result) { SPLIT_FIELDS.forEach((f) => { if (mergeHasPending(f)) result[f] = mergeApply(result[f], MERGE_PENDING[f]); }); }
-function mergeFlush(f) {
-  if (_mergeBusy[f]) { _mergeBusy[f].again = true; return _mergeBusy[f].p; }
-  if (!mergeHasPending(f) || !colRef) return Promise.resolve();
-  const job = { again: false };
-  const sent = JSON.parse(JSON.stringify(MERGE_PENDING[f]));
-  let merged = null;
-  job.p = db.runTransaction(async (tx) => {
-    const n = Math.max(KNOWN_PARTS[f] || 0, 1) + 2;
-    const refs = []; for (let i = 0; i < n; i++) refs.push(colRef.doc(f + "__" + i));
-    const snaps = await Promise.all(refs.map((r) => tx.get(r)));
-    const parts = snaps.filter((s) => s.exists).map((s) => s.data()).sort((a, b) => a.part - b.part);
-    const of = parts.length ? parts[0].of : 0;
-    const server = parts.length ? [].concat(...parts.filter((p) => p.of === of).map((p) => p.items || [])) : (STATE[f] || []);
-    merged = mergeApply(server, sent);
-    const chunks = chunkList(merged);
-    chunks.forEach((items, i) => tx.set(colRef.doc(f + "__" + i), { part: i, of: chunks.length, items }));
-    for (let i = chunks.length; i < n; i++) if (snaps[i] && snaps[i].exists) tx.delete(refs[i]);
-    KNOWN_PARTS[f] = chunks.length;
+/* 🔒 MKUPUO MMOJA: mabadiliko YOTE yanayosubiri (bidhaa, idadi, products, mzigo…) yanatumwa
+   ndani ya transaction MOJA — yote yanafika cloud, au hakuna kinachofika (yanabaki ⏳ na kujaribiwa tena).
+   Hakuna tena mzigo uliofika nusu (bidhaa bila idadi, au mzigo bila stock). */
+let _flushP = null, _flushAgain = false, _flushRetry = null;
+function mergeFlush() {
+  if (_flushP) { _flushAgain = true; return _flushP; }
+  const fields = SPLIT_FIELDS.filter((f) => mergeHasPending(f));
+  if (!fields.length || !colRef) return Promise.resolve();
+  const sent = {}, merged = {}, partsOut = {};
+  fields.forEach((f) => { sent[f] = JSON.parse(JSON.stringify(MERGE_PENDING[f])); });
+  clearTimeout(_flushRetry);
+  _flushP = db.runTransaction(async (tx) => {
+    // 1) soma kwanza (Firestore inataka reads zote kabla ya writes)
+    const reads = await Promise.all(fields.map(async (f) => {
+      const n = Math.max(KNOWN_PARTS[f] || 0, 1) + 2;
+      const refs = []; for (let i = 0; i < n; i++) refs.push(colRef.doc(f + "__" + i));
+      const snaps = await Promise.all(refs.map((r) => tx.get(r)));
+      return { f, n, refs, snaps };
+    }));
+    // 2) andika kila kitu kwa pamoja
+    reads.forEach(({ f, n, refs, snaps }) => {
+      const parts = snaps.filter((s) => s.exists).map((s) => s.data()).sort((a, b) => a.part - b.part);
+      const of = parts.length ? parts[0].of : 0;
+      const server = parts.length ? [].concat(...parts.filter((p) => p.of === of).map((p) => p.items || [])) : (STATE[f] || []);
+      merged[f] = mergeApply(server, sent[f]);
+      const chunks = chunkList(merged[f]);
+      chunks.forEach((items, i) => tx.set(colRef.doc(f + "__" + i), { part: i, of: chunks.length, items }));
+      for (let i = chunks.length; i < n; i++) if (snaps[i] && snaps[i].exists) tx.delete(refs[i]);
+      partsOut[f] = chunks.length;
+    });
   }).then(() => {
-    // ondoa yaliyofika tu (kama rekodi ilibadilishwa tena wakati huu, ibaki ikisubiri)
-    const p = MERGE_PENDING[f];
-    if (p) {
-      Object.keys(sent.ups).forEach((id) => { if (p.ups[id] && JSON.stringify(p.ups[id]) === JSON.stringify(sent.ups[id])) delete p.ups[id]; });
-      Object.keys(sent.dels).forEach((id) => { delete p.dels[id]; });
-      mergePersist();
-    }
-    if (merged) mergeSetBase(f, merged);
+    let deliveryArrived = false;
+    fields.forEach((f) => {
+      // ondoa yaliyofika tu (kama rekodi ilibadilishwa tena wakati huu, ibaki ikisubiri)
+      const p = MERGE_PENDING[f], s = sent[f];
+      if (p) {
+        Object.keys(s.ups).forEach((id) => { if (p.ups[id] && JSON.stringify(p.ups[id]) === JSON.stringify(s.ups[id])) delete p.ups[id]; });
+        Object.keys(s.dels).forEach((id) => { delete p.dels[id]; });
+      }
+      if (merged[f]) mergeSetBase(f, merged[f]);
+      KNOWN_PARTS[f] = partsOut[f];
+      if (f === "deliveries" && Object.keys(s.ups).length) deliveryArrived = true;
+    });
+    mergePersist();
     onSaveSuccess();
+    if (deliveryArrived) softRerender(50);   // ⏳ → ✅ kwenye mizigo
   }).catch((err) => {
     onSaveError(err);
-    clearTimeout(_mergeBusy["t_" + f]);
-    _mergeBusy["t_" + f] = setTimeout(() => mergeFlush(f), 15000);   // jaribu tena mtandao ukirudi
+    _flushRetry = setTimeout(() => mergeFlush(), 15000);   // jaribu tena mtandao ukirudi
   }).finally(() => {
-    delete _mergeBusy[f];
-    if (job.again) mergeFlush(f);
+    _flushP = null;
+    if (_flushAgain) { _flushAgain = false; mergeFlush(); }
   });
-  _mergeBusy[f] = job;
-  return job.p;
+  return _flushP;
 }
-window.addEventListener("online", () => setTimeout(() => SPLIT_FIELDS.forEach((f) => mergeFlush(f)), 1500));
+// Je, mzigo huu bado haujafika cloud?
+function isDeliveryPending(id) { const p = MERGE_PENDING.deliveries; return !!(p && p.ups && p.ups[id]); }
+window.addEventListener("online", () => setTimeout(() => mergeFlush(), 1500));
 
+// Weka mabadiliko ya orodha f kwenye foleni (bila kutuma). Inarudisha false kama njia ya "mabadiliko tu" haiwezekani.
+function mergeStage(f) {
+  if (!docRef || STORAGE_MODE === "legacy" || !colRef) return false;
+  const local = STATE[f] || [];
+  if (!(MERGE_BASE[f] && !LEGACY_FIELDS[f] && local.every((x) => x && x.id != null))) return false;
+  const base = MERGE_BASE[f];
+  const p = MERGE_PENDING[f] || (MERGE_PENDING[f] = { ups: {}, dels: {} });
+  const here = new Set();
+  local.forEach((x) => {
+    const id = String(x.id); here.add(id);
+    const js = JSON.stringify(x);
+    if (base.get(id) === js) { if (p.ups[id]) delete p.ups[id]; }   // imerudi kama cloud
+    else if (JSON.stringify(p.ups[id]) !== js) { p.ups[id] = JSON.parse(js); delete p.dels[id]; }
+  });
+  base.forEach((_, id) => { if (!here.has(id) && !p.dels[id]) { p.dels[id] = true; delete p.ups[id]; } });
+  Object.keys(p.ups).forEach((id) => { if (!here.has(id)) delete p.ups[id]; });
+  return true;
+}
+// Mabadiliko ya orodha kadhaa yanatumwa kwa MKUPUO MMOJA (mfano mzigo: bidhaa + idadi + products + mzigo)
+function saveAtomic(fields) {
+  if (fields.includes("stockMovements")) invalidateStock();
+  if (fields.every((f) => mergeStage(f))) { mergePersist(); return mergeFlush(); }
+  return Promise.all(fields.map((f) => saveField(f)));   // njia ya zamani (database ya zamani tu)
+}
 function saveField(f) {
   if (!docRef) return;
   if (f === "stockMovements") invalidateStock();
   if (STORAGE_MODE === "legacy" || !colRef) {
     return docRef.set({ [f]: STATE[f] }, { merge: true }).then(onSaveSuccess).catch(onSaveError);
   }
-  // njia mpya: tuma mabadiliko tu (inahitaji kila rekodi iwe na id na orodha ya cloud ijulikane)
-  const local = STATE[f] || [];
-  if (MERGE_BASE[f] && !LEGACY_FIELDS[f] && local.every((x) => x && x.id != null)) {
-    const base = MERGE_BASE[f];
-    const p = MERGE_PENDING[f] || (MERGE_PENDING[f] = { ups: {}, dels: {} });
-    const here = new Set();
-    let changed = false;
-    local.forEach((x) => {
-      const id = String(x.id); here.add(id);
-      const js = JSON.stringify(x);
-      if (base.get(id) === js) { if (p.ups[id]) { delete p.ups[id]; changed = true; } }   // imerudi kama cloud
-      else if (JSON.stringify(p.ups[id]) !== js) { p.ups[id] = JSON.parse(js); delete p.dels[id]; changed = true; }
-    });
-    base.forEach((_, id) => { if (!here.has(id) && !p.dels[id]) { p.dels[id] = true; delete p.ups[id]; changed = true; } });
-    Object.keys(p.ups).forEach((id) => { if (!here.has(id)) { delete p.ups[id]; changed = true; } });
-    if (!changed && !mergeHasPending(f)) return Promise.resolve();
+  // njia mpya: tuma mabadiliko tu. Inatumwa baada ya kazi ya sasa kumaliza, ili save kadhaa
+  // zinazofuatana (mfano bidhaa + idadi) ziende pamoja kwenye transaction moja.
+  if (mergeStage(f)) {
+    if (!mergeHasPending(f)) return Promise.resolve();
     mergePersist();
-    return mergeFlush(f);
+    return Promise.resolve().then(() => mergeFlush());
   }
   const chunks = chunkList(STATE[f] || []);
   const batch = db.batch();
@@ -935,7 +965,7 @@ function renderShell() {
 /* Update a number on screen without redrawing the whole page (keeps typing fast). */
 function setText(id, text) { const el = document.getElementById(id); if (el) el.textContent = text; }
 
-function setPage(p) { if (UI.page !== p) UI.search = ""; UI.page = p; UI.receiptEntryId = null; rerender(); }
+function setPage(p) { if (UI.page !== p) { UI.search = ""; UI.stockSearch = ""; UI.deliverySearch = ""; } UI.page = p; UI.receiptEntryId = null; rerender(); }
 function clearSearch() { UI.search = ""; rerender(); }
 
 function safeRenderPage(page) {
@@ -2860,6 +2890,7 @@ function renderProductsPage() {
     <input id="product-search-input" type="search" autocomplete="off" class="field field-sm" style="max-width:280px;margin-bottom:12px" placeholder="🔍 Search product..." value="${esc(UI.productSearch || "")}" oninput="UI.productSearch=this.value;softRerender();">
     ${renderProductsByLetter(active)}
   </div>
+  ${renderSimilarPanel()}
 
   <div class="panel settings-panel" style="margin-top:16px">
     <h3>➕ Add Product</h3>
@@ -5319,6 +5350,7 @@ function renderMainStorePage(store) {
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px"><h3 style="margin:0">Current Stock — ${label}</h3>
       <button class="btn btn-sm btn-primary photo-fab" style="background:#14a37f" onclick="openPhotoTaker('')">📷 Piga picha ya bidhaa</button></div>
     <input id="stock-search-input-${store}" class="field field-sm" style="max-width:280px;margin-bottom:12px" placeholder="🔍 Search item..." value="${esc(UI.stockSearch || "")}" oninput="UI.stockSearch=this.value;softRerender();">
+    ${renderRecentReceived(store)}
     ${items.length === 0 ? `<p class="empty-note">No stock items yet. Receive your first delivery to get started.</p>` : renderStockByCategory(store)}
   </div>
 
@@ -5573,6 +5605,38 @@ function seedAllProducts(store) {
   rerender();
 }
 
+/* 🆕 Mzigo wa karibuni: bidhaa zilizoingia stoo hii ndani ya siku 3 zilizopita (leo, jana, juzi). */
+function recentReceived(store) {
+  const d = new Date(); d.setDate(d.getDate() - 2);
+  const from = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+  const byId = new Map(storeItems(store).map((it) => [it.id, it]));
+  const out = new Map();
+  STATE.stockMovements.forEach((m) => {
+    if (m.type !== "in" || m.hidden || !m.date || m.date < from) return;
+    const it = byId.get(m.itemId); if (!it) return;
+    const r = out.get(it.id) || { item: it, qty: 0, date: "", supplier: "" };
+    r.qty += Number(m.qty) || 0;
+    if (m.date >= r.date) { r.date = m.date; r.supplier = m.supplier || r.supplier; }
+    out.set(it.id, r);
+  });
+  return [...out.values()].sort((a, b) => (a.date === b.date ? ((UI.justReceived || {})[b.item.id] || 0) - ((UI.justReceived || {})[a.item.id] || 0) : a.date < b.date ? 1 : -1));
+}
+function renderRecentReceived(store) {
+  const list = recentReceived(store);
+  if (!list.length) return "";
+  const show = UI["recentAll" + store] ? list : list.slice(0, 12);
+  const day = (s) => s === todayStr() ? "Leo" : s;
+  return `<div style="border:2px solid #10b981;border-radius:10px;padding:10px 12px;margin-bottom:12px;background:rgba(16,185,129,.06)">
+    <div style="font-weight:800;font-size:13.5px;margin-bottom:6px">🆕 Mzigo wa karibuni (siku 3 zilizopita) — bidhaa ${list.length}</div>
+    <div style="display:flex;flex-direction:column;gap:4px">
+      ${show.map((r) => `<button class="btn btn-sm btn-ghost" style="display:flex;justify-content:space-between;gap:8px;text-align:left;width:100%" onclick="UI.stockSearch=${esc(JSON.stringify(r.item.name))};rerender();">
+        <span><b>${esc(r.item.name)}</b> <span style="color:#10b981;font-weight:800">+${r.qty}</span></span>
+        <span style="font-size:11px;color:#8290a4">📁 ${esc(r.item.category || "")} · ${esc(day(r.date))} · sasa ${qtyOf(r.item.id)}</span>
+      </button>`).join("")}
+    </div>
+    ${list.length > 12 ? `<button class="history-toggle" onclick="UI.recentAll${store}=!UI.recentAll${store};rerender();">${UI["recentAll" + store] ? "Onyesha chache ▲" : `Onyesha zote ${list.length} ▼`}</button>` : ""}
+  </div>`;
+}
 function renderStockByCategory(store) {
   const search = (UI.stockSearch || "").trim().toLowerCase();
   const items = storeItems(store).filter((it) => !search || it.name.toLowerCase().includes(search));
@@ -5581,24 +5645,25 @@ function renderStockByCategory(store) {
   const cats = Object.keys(groups).sort();
   if (cats.length === 0) return `<p class="empty-note">No items match "${esc(UI.stockSearch)}".</p>`;
   const forceOpen = !!search;
+  const recentIds = new Set(recentReceived(store).map((r) => r.item.id));
   const openKey = "openStockCategories" + store;
   if (!UI[openKey]) UI[openKey] = {};
   return cats.map((cat) => {
     const list = groups[cat].sort((a, b) => a.name.localeCompare(b.name));
-    const isOpen = forceOpen || UI[openKey][cat];
+    const isOpen = forceOpen || UI[openKey][cat] || (UI[openKey][cat] === undefined && list.some((it) => recentIds.has(it.id)));
     return `
     <div style="border:1px solid var(--line);border-radius:8px;margin-bottom:8px;overflow:hidden">
-      <button class="history-toggle" style="width:100%;justify-content:space-between;padding:10px 12px;margin:0" onclick="UI.${openKey}['${cat}']=!UI.${openKey}['${cat}'];rerender();">
+      <button class="history-toggle" style="width:100%;justify-content:space-between;padding:10px 12px;margin:0" onclick="UI.${openKey}['${cat}']=${isOpen ? "false" : "true"};rerender();">
         <span>📁 ${esc(cat)} (${list.length})</span>
         <span>${isOpen ? "▲" : "▼"}</span>
       </button>
       ${isOpen ? `
       <div class="tile-grid" style="padding:8px">
           ${list.map((it) => `
-            <div class="tile-card">
+            <div class="tile-card" ${recentIds.has(it.id) ? `style="outline:3px solid #10b981;outline-offset:-1px;box-shadow:0 0 0 4px rgba(16,185,129,.18)"` : ""}>
               ${photoBox(it.name)}
               <div class="tc-body">
-              <div class="tc-name">${esc(it.name)}</div>
+              <div class="tc-name">${recentIds.has(it.id) ? `<span style="font-size:10px;font-weight:800;background:#10b981;color:#fff;border-radius:6px;padding:1px 6px;margin-right:4px">🆕 MPYA</span>` : ""}${esc(it.name)}</div>
               <div class="tc-row">
                 ${UI.editingCategoryId === it.id ? `
                   <select id="cat-${it.id}" class="field field-sm" style="width:auto;display:inline-block">
@@ -5793,7 +5858,8 @@ function renderReceiveForm() {
           <span class="item-line-total" id="lt-${r.id}">${fmt(deliveryRowTotal(r))}</span>
           ${f.rows.length > 1 ? `<button class="icon-btn" title="Remove row" onclick="removeDeliveryRow('${r.id}')">🗑️</button>` : `<span></span>`}
         </div>
-        <div id="drh-${r.id}" style="font-size:10.5px;color:#8290a4;margin:-4px 0 6px 2px">${deliveryRowHint(f, r)}</div>`).join("")}
+        <div id="drh-${r.id}" style="font-size:10.5px;color:#8290a4;margin:-4px 0 6px 2px">${deliveryRowHint(f, r)}</div>
+        ${deliverySimBox(r)}`).join("")}
       <button class="add-row-btn" onclick="addDeliveryRow()">＋ Add Item</button>
       <div class="grand-total-row"><span>Grand Total (<span id="gc-delivery">${count}</span> items)</span><span id="gt-delivery">${fmt(total)}</span></div>
     </div>
@@ -5824,6 +5890,7 @@ function setDeliveryRow(rowId, field, value) {
   const r = f.rows.find((x) => x.id === rowId);
   if (!r) return;
   r[field] = value;
+  if (field === "name") { r.simOk = false; r.simOthers = null; }
   if (field === "name" || field === "category" || field === "limit") return;
   refreshDeliveryTotals(rowId);
 }
@@ -5856,6 +5923,8 @@ function submitDelivery(andPrint) {
   if (rows.length === 0) { UI.deliveryMsg = { ok: false, text: "Add at least one item with a quantity." }; return rerender(); }
   const halfFilled = f.rows.filter((r) => (r.name.trim() && !(Number(r.qty) > 0)) || (!r.name.trim() && (r.qty || r.price)));
   if (halfFilled.length) { UI.deliveryMsg = { ok: false, text: "Some rows are incomplete — every item needs a name and a quantity (or clear the row)." }; return rerender(); }
+  const unsure = rows.filter((r) => !r.simOk && similarGroup(r.name).length > 1);
+  if (unsure.length) { UI.deliveryMsg = { ok: false, text: `⚠️ Chagua jina sahihi kwanza (kisanduku cha njano) kwa: ${unsure.map((r) => r.name.trim()).join(", ")}` }; return rerender(); }
 
   const deliveryId = uid();
   const date = f.date || todayStr();
@@ -5883,12 +5952,16 @@ function submitDelivery(andPrint) {
   const total = savedRows.reduce((s, r) => s + r.total, 0);
   STATE.deliveries.push({ id: deliveryId, store: f.store, supplier, date, ref: f.ref.trim(), note: f.note.trim(), rows: savedRows, total, archived: false, createdAt: Date.now() });
 
-  saveStockItems();
-  saveStockMovements();
-  saveProducts();
-  saveDeliveries();
+  // 🔒 vyote vinne kwa MKUPUO MMOJA — vinafika vyote au hakuna
+  saveAtomic(["stockItems", "stockMovements", "products", "deliveries"]);
+  // 🆕 folda za bidhaa hizi zifunguke, na bidhaa zionekane kwa rangi
+  const openKey = "openStockCategories" + f.store;
+  if (!UI[openKey]) UI[openKey] = {};
+  if (!UI.justReceived) UI.justReceived = {};
+  savedRows.forEach((r) => { const it = STATE.stockItems.find((x) => x.id === r.itemId); if (it) UI[openKey][it.category] = true; UI.justReceived[r.itemId] = Date.now(); });
+  UI.stockSearch = "";
   UI.stockForm = null;
-  UI.deliveryListMsg = { ok: true, text: `✅ Mzigo from ${supplier} saved — ${savedRows.length} item(s), total ${fmt(total)}. Stock and buying prices updated.` };
+  UI.deliveryListMsg = { ok: true, text: `⏳ Mzigo wa ${supplier} umehifadhiwa — bidhaa ${savedRows.length}, jumla ${fmt(total)}. Unatumwa cloud… angalia alama ✅ kwenye mzigo.` };
   if (andPrint) UI.grnId = deliveryId;
   rerender();
 }
@@ -5937,6 +6010,12 @@ function renderDeliveriesPanel(store) {
     ${UI[openKey] ? (history.length === 0 ? `<p class="empty-note">History is empty.</p>` : history.map(renderDeliveryCard).join("")) : ""}
   </div>`;
 }
+// ⏳ / ✅ — je, kumbukumbu hii imefika cloud (vifaa vyote vinaiona)?
+function syncBadge(pending) {
+  return pending
+    ? `<span title="Iko kwenye kifaa hiki tu — usifunge app mpaka iwe ✅" style="display:inline-block;font-size:10.5px;font-weight:700;padding:2px 8px;border-radius:20px;background:#fef3c7;color:#92400e;border:1px solid #f59e0b">⏳ Bado haujafika cloud</span>`
+    : `<span title="Vifaa vyote vinaiona" style="display:inline-block;font-size:10.5px;font-weight:700;padding:2px 8px;border-radius:20px;background:#d1fae5;color:#065f46;border:1px solid #10b981">✅ Umefika cloud</span>`;
+}
 function renderDeliveryCard(d) {
   if (!UI.openDeliveries) UI.openDeliveries = {};
   const open = UI.openDeliveries[d.id];
@@ -5944,7 +6023,7 @@ function renderDeliveryCard(d) {
   <div style="border:1px solid var(--line);border-radius:8px;margin-bottom:8px;overflow:hidden">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 12px;background:var(--paper-alt);cursor:pointer" onclick="UI.openDeliveries['${d.id}']=!UI.openDeliveries['${d.id}'];rerender();">
       <div>
-        <strong style="font-size:13px">🚚 ${esc(d.supplier)}</strong>
+        <strong style="font-size:13px">🚚 ${esc(d.supplier)}</strong> ${syncBadge(isDeliveryPending(d.id))}
         <div style="font-size:11px;color:#8290a4">${d.date}${d.ref ? ` · Ref ${esc(d.ref)}` : ""} · ${d.rows.length} item(s)${d.archived ? " · in history" : ""}</div>
       </div>
       <div style="display:flex;align-items:center;gap:6px">
@@ -6334,39 +6413,6 @@ setTimeout(() => {
   }
 }, 8000);
 
-/* ---------- 🔄 Auto-update check ----------
-   Every 5 minutes (and when the app comes back to the screen) we download a
-   fresh copy of index.html, bypassing every cache, and compare the script
-   version in it with the one running now. If GitHub has a newer one, a button
-   appears; tapping it reloads straight onto the new version. */
-(function () {
-  const mine = (() => { const s = [...document.scripts].map((x) => x.src).find((x) => /app\.js\?v=/.test(x)); const m = s && s.match(/\?v=([\w.-]+)/); return m ? m[1] : null; })();
-  if (!mine) return;
-  let shown = false;
-  function check() {
-    if (shown) return;
-    fetch(location.pathname + "?nocache=" + Date.now(), { cache: "no-store" }).then((r) => (r.ok ? r.text() : "")).then((html) => {
-      const m = html.match(/app\.js\?v=([\w.-]+)/);
-      if (m && m[1] !== mine) showBar();
-    }).catch(() => {});
-  }
-  function showBar() {
-    shown = true;
-    const b = document.createElement("button");
-    b.textContent = "🔄 Toleo jipya lipo — bonyeza kusasisha";
-    b.style.cssText = "position:fixed;left:50%;transform:translateX(-50%);bottom:calc(16px + env(safe-area-inset-bottom,0px));z-index:9999;background:#14a37f;color:#fff;border:0;border-radius:30px;padding:12px 20px;font:700 14px system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.3);cursor:pointer";
-    b.onclick = () => { location.replace(location.pathname + "?v=" + Date.now()); };
-    document.body.appendChild(b);
-  }
-  setTimeout(check, 4000);
-  setInterval(check, 2 * 60 * 1000);
-  document.addEventListener("visibilitychange", () => {
-    if (document.hidden) return;
-    const a = document.activeElement, typing = a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName);
-    if (shown && !typing) location.replace(location.pathname + "?v=" + Date.now()); else check();
-  });
-})();
-
 /* =====================================================================
    RASIMU (DRAFT): kazi inayoandikwa haipotei ukirefresh / app ikifungwa
    Fomu zilizo wazi (wadaiwa/wadai, oda za bidhaa, mauzo, stock, matumizi)
@@ -6374,7 +6420,7 @@ setTimeout(() => {
    ukifungua tena. Rasimu inafutwa yenyewe ukibonyeza Save au Cancel.
    ===================================================================== */
 (function () {
-  const KEY = "rasimu_v1:" + location.pathname + location.search;
+  const KEY = "rasimu_v1:" + location.pathname + location.search.replace(/([?&])v=\d+&?/, "$1").replace(/[?&]$/, "");   // ?v=… ya kusasisha haibadilishi rasimu
   const FORMS = ["formOwed", "formOwe", "addChargeTo", "editingChargeId", "saleForm", "editSaleForm", "editingSaleId", "stockForm", "dispatchForm", "expForm"];
   const CTX = ["page", "expandedOwed", "expandedOwe", "salesStore"];
   const SKIP = new Set(["id", "mode", "discountMode", "store", "date", "_day", "category", "via", "qty", "dueDate", "entryId", "forceNew"]);
@@ -6435,7 +6481,8 @@ setTimeout(() => {
   window.addEventListener("pagehide", save);
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") save(); });
   // onyo la browser ukijaribu kurefresh/kufunga wakati kuna kazi haijahifadhiwa
-  window.addEventListener("beforeunload", (e) => { save(); if (dirty()) { e.preventDefault(); e.returnValue = ""; } });
+  window.addEventListener("beforeunload", (e) => { save(); if (dirty() && !window.__eeReloading) { e.preventDefault(); e.returnValue = ""; } });
+  window.__rasimuSave = save; window.__rasimuDirty = dirty;
   restore();
 })();
 
@@ -6481,7 +6528,7 @@ const DEV = (function () {
   window.addEventListener("online", () => { st.writeMs = null; st.writeAt = 0; try { db.enableNetwork().catch(() => {}); } catch (e) {} beat(); setTimeout(banner, 300); });
   window.addEventListener("offline", () => { st.writeMs = null; banner(); });
   window.addEventListener("pagehide", leave);
-  window.addEventListener("beforeunload", (e) => { if ((UI.sync && UI.sync.pending)) { e.preventDefault(); e.returnValue = ""; } });
+  window.addEventListener("beforeunload", (e) => { if ((UI.sync && UI.sync.pending) && !window.__eeReloading) { e.preventDefault(); e.returnValue = ""; } });
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") { st.hiddenAt = Date.now(); leave(); }
     else { if (Date.now() - st.hiddenAt > 10 * 60000) newSession(); else { const s = sessions[sessions.length - 1]; if (s) s.out = null; } beat(); }
@@ -6490,7 +6537,7 @@ const DEV = (function () {
 
   // ---------- onyo la internet dhaifu (nje ya #app, halifutwi na render)
   function banner() {
-    const q = quality(net()); const rawPend = !!((UI.sync && UI.sync.pending));
+    const q = eeOffline() ? "offline" : quality(net()); const rawPend = !!((UI.sync && UI.sync.pending));
     if (rawPend) { if (!st.pendSince) st.pendSince = Date.now(); } else st.pendSince = 0;
     const pend = rawPend && Date.now() - st.pendSince > 15000;   // data zimekaa >15s bila kufika (si kila mauzo madogo)
     let b = document.getElementById("dev-net-bar");
@@ -6498,7 +6545,7 @@ const DEV = (function () {
     if (q !== "offline" && Date.now() - st.lastBeat > 30000) beat();   // pima kasi upya kila 30s wakati kuna tatizo
     if (!b) { b = document.createElement("div"); b.id = "dev-net-bar"; b.style.cssText = "position:fixed;top:0;left:0;right:0;z-index:9998;padding:7px 12px;font:13px system-ui,sans-serif;text-align:center;color:#111"; document.body.appendChild(b); }
     b.style.background = q === "offline" ? "#fca5a5" : "#fde68a";
-    const msg = (q === "offline" ? "📵 Hakuna internet - USIREFRESH. Kazi yako inahifadhiwa kwenye kifaa hiki na itatumwa yenyewe internet ikirudi."
+    const msg = (q === "offline" ? "📵 Hakuna mtandao — HUWEZI KUHIFADHI mpaka mtandao urudi. Ulichoandika hakipotei, kiko hapa hapa. USIREFRESH."
       : q === "dhaifu" ? "📶 Internet dhaifu - USIREFRESH. Kazi yako inahifadhiwa kwenye kifaa hiki na itatumwa yenyewe."
       : "⏳ Data zinachelewa kufika cloud - acha mfumo wazi.") + (pend ? " (⏳ kuna data zinasubiri kutumwa)" : "");
     if (b.dataset.msg !== msg) {
@@ -6545,8 +6592,336 @@ const DEV = (function () {
     const done = (m) => alert(m);
     if (navigator.onLine === false) return done("Hakuna internet sasa. Data ziko salama kwenye kifaa hiki na zitatumwa yenyewe internet ikirudi - usifute browser wala app.");
     try { db.enableNetwork().catch(() => {}); } catch (e) {}
+    try { mergeFlush(); } catch (e) {}
     const t = setTimeout(() => done("Bado inatuma (internet ni dhaifu). Acha app wazi - itamaliza yenyewe."), 15000);
     db.waitForPendingWrites().then(() => { clearTimeout(t); beat(); done("✅ Data zote zimefika cloud."); }).catch(() => { clearTimeout(t); done("Imeshindwa kuthibitisha - jaribu tena baadaye."); });
   }
   return { id, load, panel, beat, rename, remove, flush, quality, net };
+})();
+
+/* =====================================================================
+   🔎 MAJINA YANAYOFANANA ("sporket bm 150" / "Sporket BM150" / "sprocket bm 150")
+   Ukipokea mzigo, system inakuuliza jina lipi ni sahihi. Ukichagua, unaweza kufuta
+   yaliyobaki MAZIMA: stock yao inahamia kwenye jina sahihi, mauzo ya zamani yanabadilishwa
+   jina kuwa la sahihi, na jina baya linaondoka Products, Dukani, Godown na picha.
+   ===================================================================== */
+function simKey(n) { return String(n || "").toLowerCase().replace(/[^a-z0-9]/g, ""); }
+function simDigits(n) { return (String(n || "").match(/\d+/g) || []).join(","); }
+function editDist(a, b, max) {
+  if (Math.abs(a.length - b.length) > max) return max + 1;
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i]; let best = i;
+    for (let j = 1; j <= b.length; j++) { cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); best = Math.min(best, cur[j]); }
+    if (best > max) return max + 1;
+    prev = cur;
+  }
+  return prev[b.length];
+}
+// namba lazima zifanane (BM 150 si sawa na BM 125); herufi zinaweza kutofautiana kidogo
+function namesSimilar(a, b) {
+  const ka = simKey(a), kb = simKey(b);
+  if (!ka || !kb) return false;
+  if (ka === kb) return true;
+  if (simDigits(a) !== simDigits(b)) return false;
+  const L = Math.min(ka.length, kb.length);
+  if (L < 5) return false;
+  return editDist(ka, kb, L >= 10 ? 2 : 1) <= (L >= 10 ? 2 : 1);
+}
+// majina yote tofauti yaliyopo (Products + Dukani + Godown), moja kwa kila jina
+function allNameEntries() {
+  const m = new Map();
+  const add = (name) => { const k = normName(name); if (!k) return; if (!m.has(k)) m.set(k, { name: String(name).trim(), key: k }); };
+  STATE.products.forEach((p) => { if (!p.deleted) add(p.name); });
+  STATE.stockItems.forEach((it) => add(it.name));
+  return [...m.values()];
+}
+function nameStock(key) {
+  let d = 0, g = 0, found = false;
+  STATE.stockItems.forEach((it) => { if (normName(it.name) === key) { found = true; if ((it.store || "dukani") === "godown") g += qtyOf(it.id); else d += qtyOf(it.id); } });
+  return { d, g, found };
+}
+// majina yanayofanana na `name` (pamoja na jina lenyewe kama lipo) — zikiwa 2+ ni lazima kuchagua
+function similarGroup(name) {
+  const k = normName(name);
+  if (!k) return [];
+  return allNameEntries().filter((e) => e.key === k || namesSimilar(e.name, name));
+}
+// makundi yote ya majina yanayojirudia (kwa ukurasa wa Products)
+function allSimilarGroups() {
+  const list = allNameEntries();
+  const buckets = {};
+  list.forEach((e) => { (buckets[simDigits(e.name)] = buckets[simDigits(e.name)] || []).push(e); });
+  const parent = new Map(list.map((e) => [e.key, e.key]));
+  const find = (x) => { while (parent.get(x) !== x) x = parent.get(x); return x; };
+  Object.values(buckets).forEach((b) => {
+    for (let i = 0; i < b.length; i++) for (let j = i + 1; j < b.length; j++) if (namesSimilar(b[i].name, b[j].name)) parent.set(find(b[i].key), find(b[j].key));
+  });
+  const groups = {};
+  list.forEach((e) => { (groups[find(e.key)] = groups[find(e.key)] || []).push(e); });
+  return Object.values(groups).filter((g) => g.length > 1).sort((a, b) => a[0].name.localeCompare(b[0].name));
+}
+function simChoiceLabel(e) {
+  const s = nameStock(e.key);
+  return `${esc(e.name)} <span style="font-size:10.5px;color:#8290a4">· ${s.found ? `Dukani ${s.d} · Godown ${s.g}` : "Products tu"}</span>`;
+}
+
+// ---------- ndani ya fomu ya Pokea Mzigo ----------
+function deliverySimBox(r) {
+  if (!r.name || !r.name.trim()) return "";
+  if (r.simOk) {
+    const others = (r.simOthers || []).filter((n) => STATE.products.some((p) => !p.deleted && normName(p.name) === normName(n)) || STATE.stockItems.some((it) => normName(it.name) === normName(n)));
+    if (!others.length) return "";
+    return `<div style="border:1px solid #10b981;background:rgba(16,185,129,.08);border-radius:8px;padding:8px 10px;margin:0 0 8px;font-size:12px">
+      ✅ Umechagua <b>${esc(r.name)}</b>. Majina mengine yanayofanana: ${others.map((n) => `<b>${esc(n)}</b>`).join(", ")}
+      <div style="margin-top:6px"><button class="btn btn-sm" style="background:#dc2626;color:#fff" onclick="mergeSimilarNames(${esc(JSON.stringify(r.name))}, ${esc(JSON.stringify(others))})">🗑️ Futa yaliyobaki (stock yao inahamia "${esc(r.name)}")</button></div></div>`;
+  }
+  const g = similarGroup(r.name);
+  if (g.length < 2) return "";
+  return `<div style="border:2px solid #f59e0b;background:rgba(245,158,11,.10);border-radius:8px;padding:8px 10px;margin:0 0 8px;font-size:12.5px">
+    <b>⚠️ Bidhaa hizi zinafanana — ni ipi sahihi?</b>
+    <div style="display:flex;flex-direction:column;gap:4px;margin:6px 0">
+      ${g.map((e) => `<button class="btn btn-sm btn-ghost" style="text-align:left" onclick="pickSimilarName(${esc(JSON.stringify(r.id))}, ${esc(JSON.stringify(e.name))})">○ ${simChoiceLabel(e)}</button>`).join("")}
+    </div>
+    <button class="btn btn-sm btn-ghost" onclick="pickSimilarName(${esc(JSON.stringify(r.id))}, null)">➕ Hii ni bidhaa MPYA kabisa (jina "${esc(r.name)}" ni sahihi)</button>
+  </div>`;
+}
+function pickSimilarName(rowId, name) {
+  const f = UI.stockForm; if (!f) return;
+  const r = f.rows.find((x) => x.id === rowId); if (!r) return;
+  if (name) {
+    const g = similarGroup(r.name);
+    r.name = name; r.price = ""; r.limit = "";
+    r.simOthers = g.map((e) => e.name).filter((n) => normName(n) !== normName(name));
+  } else r.simOthers = [];
+  r.simOk = true;
+  onDeliveryItemChange(rowId);
+}
+
+// ---------- kuunganisha: jina sahihi linabaki, mengine yanafutika mazima ----------
+function mergeSimilarNames(keepName, dropNames) {
+  const keepN = normName(keepName);
+  const dropN = new Set((dropNames || []).map(normName).filter((k) => k && k !== keepN));
+  if (!dropN.size) return;
+  const allN = new Set([keepN, ...dropN]);
+  const moving = [...dropN].map((k) => { const s = nameStock(k); return s.found ? ` (Dukani ${s.d}, Godown ${s.g})` : ""; });
+  if (!confirm(`Futa majina haya MAZIMA na ubaki na "${keepName}" tu?\n\n${[...dropN].map((k, i) => "• " + ((dropNames.find((n) => normName(n) === k)) || k) + moving[i]).join("\n")}\n\n✔ Stock yao inahamia "${keepName}"\n✔ Mauzo ya zamani yanabadilishwa jina kuwa "${keepName}"\n✔ Yanaondoka Products, Dukani, Godown na picha zake\n\nHaiwezi kurudishwa.`)) return;
+
+  const today = todayStr();
+  const remap = new Map();   // id ya bidhaa inayofutwa -> id ya inayobaki
+  ["dukani", "godown"].forEach((store) => {
+    const group = STATE.stockItems.filter((it) => (it.store || "dukani") === store && allN.has(normName(it.name)));
+    if (!group.length) return;
+    let keep = group.filter((it) => normName(it.name) === keepN).sort((a, b) => qtyOf(b.id) - qtyOf(a.id))[0] || group.sort((a, b) => qtyOf(b.id) - qtyOf(a.id))[0];
+    const others = group.filter((it) => it.id !== keep.id);
+    const lim = [keep, ...others].map((x) => x.lowStockLimit).find((v) => v != null && v !== "");
+    const bp = [keep, ...others].map((x) => x.buyPrice).find((v) => v != null && v !== "");
+    others.forEach((o) => {
+      remap.set(o.id, keep.id);
+      // mauzo ya POS ya jina hili (hati zake hazibadilishwi hapa) — idadi yao inatolewa kwenye inayobaki
+      let pos = 0;
+      (STATE.posSales || []).forEach((s) => (s.items || []).forEach((i) => { if (i.itemId === o.id) pos += Number(i.qty) || 0; }));
+      if (pos) STATE.stockMovements.push({ id: uid(), itemId: keep.id, type: "out", qty: pos, supplier: "Kuunganisha: mauzo ya POS ya " + o.name, date: today, hidden: true });
+    });
+    STATE.stockItems = STATE.stockItems.filter((it) => !others.some((o) => o.id === it.id))
+      .map((it) => (it.id === keep.id ? { ...it, name: keepName, lowStockLimit: it.lowStockLimit ?? lim ?? null, buyPrice: it.buyPrice != null && it.buyPrice !== "" ? it.buyPrice : bp } : it));
+  });
+  // idadi zote (mzigo, mauzo, dispatch) zinahamia kwenye bidhaa inayobaki
+  STATE.stockMovements = STATE.stockMovements.map((m) => (remap.has(m.itemId) ? { ...m, itemId: remap.get(m.itemId) } : m));
+  // mauzo ya zamani: jina jipya (2b)
+  STATE.sales = STATE.sales.map((s) => (remap.has(s.itemId) || allN.has(normName(s.itemName)) ? { ...s, itemId: remap.get(s.itemId) || s.itemId, itemName: allN.has(normName(s.itemName)) ? keepName : s.itemName } : s));
+  STATE.deliveries = STATE.deliveries.map((d) => (d.rows || []).some((r) => remap.has(r.itemId) || allN.has(normName(r.name)))
+    ? { ...d, rows: d.rows.map((r) => ({ ...r, itemId: remap.get(r.itemId) || r.itemId, name: allN.has(normName(r.name)) ? keepName : r.name })) } : d);
+  let entriesChanged = false;
+  STATE.entries = STATE.entries.map((e) => {
+    if (!e.charges || !e.charges.some((c) => (c.items || []).some((i) => dropN.has(normName(i.name))))) return e;
+    entriesChanged = true;
+    return { ...e, charges: e.charges.map((c) => ({ ...c, items: (c.items || []).map((i) => (dropN.has(normName(i.name)) ? { ...i, name: keepName } : i)) })) };
+  });
+  // Products: moja tu inabaki, mengine yanafutika kabisa (hata yaliyo kwenye trash)
+  const prods = STATE.products.filter((p) => allN.has(normName(p.name)));
+  if (prods.length) {
+    const keepP = prods.find((p) => !p.deleted && normName(p.name) === keepN) || prods.find((p) => !p.deleted) || prods[0];
+    const pick = (k) => [keepP, ...prods].map((p) => p[k]).find((v) => v != null && v !== "" && v !== 0);
+    const merged = { ...keepP, name: keepName, deleted: false, price: keepP.price || pick("price") || 0, buyPrice: keepP.buyPrice != null && keepP.buyPrice !== "" ? keepP.buyPrice : pick("buyPrice") };
+    if (merged.buyPrice === undefined) delete merged.buyPrice;
+    STATE.products = STATE.products.filter((p) => !allN.has(normName(p.name)) || p.id === keepP.id).map((p) => (p.id === keepP.id ? merged : p));
+  } else STATE.products.push({ id: uid(), name: keepName, price: 0 });
+  invalidateStock(); invalidateLookups();
+  saveAtomic(["stockItems", "stockMovements", "products", "sales", "deliveries"].concat(entriesChanged ? ["entries"] : []));
+
+  // mauzo ya POS: majina yabadilishwe (kwa ripoti), picha: hamisha kama inayobaki haina
+  try {
+    const batch = db.batch(); let n = 0;
+    (STATE.posSales || []).forEach((s) => {
+      if (!s || !s.id || !(s.items || []).some((i) => dropN.has(normName(i.name)))) return;
+      batch.set(colRef.doc("possale_" + s.id), { items: s.items.map((i) => (dropN.has(normName(i.name)) ? { ...i, name: keepName } : i)) }, { merge: true }); n++;
+    });
+    const keepDoc = imgDocId(keepName);
+    let keepPhoto = photoOf(keepName);
+    [...dropN].forEach((k) => {
+      const nm = (dropNames.find((x) => normName(x) === k)) || k;
+      const ph = photoOf(nm), id = imgDocId(nm);
+      if (id === keepDoc) return;
+      if (ph && !keepPhoto) { batch.set(colRef.doc(keepDoc), { name: keepName, key: imgKey(keepName), data: ph, at: Date.now() }); keepPhoto = ph; n++; }
+      if (ph) { batch.delete(colRef.doc(id)); n++; }
+    });
+    if (n) batch.commit().catch(onSaveError);
+  } catch (e) {}
+
+  // fomu ya mzigo iliyo wazi: safisha
+  if (UI.stockForm) UI.stockForm.rows.forEach((r) => { if (dropN.has(normName(r.name))) r.name = keepName; if (r.simOthers) r.simOthers = r.simOthers.filter((x) => !dropN.has(normName(x))); });
+  UI.simGroups = null;
+  eeToast(`✅ Imeunganishwa: sasa ni "${keepName}" tu.`);
+  rerender();
+}
+
+// ---------- ukurasa wa Products: tafuta makundi yote ----------
+function renderSimilarPanel() {
+  const groups = UI.simGroups;
+  return `<div class="panel" style="margin-top:12px;border:2px solid #f59e0b">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+      <h3 style="margin:0">🔎 Majina yanayofanana</h3>
+      <button class="btn btn-sm btn-primary" onclick="UI.simGroups=allSimilarGroups();UI.simPick={};rerender();">${groups ? "🔄 Tafuta upya" : "🔎 Tafuta majina yanayojirudia"}</button>
+    </div>
+    ${!groups ? `<p style="font-size:12px;color:#6b7280;margin:6px 0 0">Mfano: "sporket bm 150" na "Sporket BM150". Chagua jina sahihi, mengine yanafutika mazima na stock yao inahamia kwenye sahihi.</p>`
+    : !groups.length ? `<p class="settings-msg ok">✅ Hakuna majina yanayojirudia.</p>`
+    : groups.map((g, gi) => {
+        const sel = (UI.simPick || {})[gi] || g[0].name;
+        return `<div style="border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-top:8px">
+          ${g.map((e) => `<label style="display:flex;gap:6px;align-items:center;font-size:12.5px;padding:2px 0;cursor:pointer"><input type="radio" name="simg${gi}" ${normName(sel) === e.key ? "checked" : ""} onchange="UI.simPick=UI.simPick||{};UI.simPick[${gi}]=${esc(JSON.stringify(e.name))};rerender();"> ${simChoiceLabel(e)}</label>`).join("")}
+          <button class="btn btn-sm" style="margin-top:6px;background:#dc2626;color:#fff" onclick="mergeSimilarNames(${esc(JSON.stringify(sel))}, ${esc(JSON.stringify(g.map((e) => e.name).filter((n) => normName(n) !== normName(sel))))})">✅ Baki na "${esc(sel)}" — futa mengine ${g.length - 1}</button>
+        </div>`;
+      }).join("")}
+  </div>`;
+}
+
+/* =====================================================================
+   📵 HAKUNA MTANDAO = HAKUNA KUHIFADHI
+   Mtandao (au muunganiko na cloud) ukikatika, vitufe vya kuhifadhi havifanyi kazi mpaka
+   mtandao urudi — hakuna kitu kinachohifadhiwa nusu au kubaki kwenye simu moja.
+   Ulichoandika kwenye fomu HAKIPOTEI: kinasubiri hapo hapo.
+   Simu inapewa taarifa (notification + mtetemo) mtandao ukikatika na ukirudi.
+   ===================================================================== */
+function eeOffline() {
+  if (navigator.onLine === false) return true;
+  const s = typeof LIVE !== "undefined" && LIVE.since ? LIVE.since() : 0;
+  return !!(s && STATE_LOADED && Date.now() - s > 15000);   // cloud haijaunganika >15s
+}
+function eeToast(text, bad) {
+  let t = document.getElementById("ee-toast");
+  if (!t) { t = document.createElement("div"); t.id = "ee-toast"; document.body.appendChild(t); }
+  t.style.cssText = `position:fixed;left:50%;top:46px;transform:translateX(-50%);z-index:10001;max-width:92vw;padding:12px 16px;border-radius:12px;font:600 14px system-ui,sans-serif;box-shadow:0 10px 30px rgba(0,0,0,.35);background:${bad ? "#b91c1c" : "#047857"};color:#fff;text-align:center`;
+  t.textContent = text;
+  clearTimeout(eeToast._t); eeToast._t = setTimeout(() => t.remove(), bad ? 6000 : 3500);
+}
+function eeNotify(title, body) {
+  try { navigator.vibrate && navigator.vibrate([250, 120, 250]); } catch (e) {}
+  if (!("Notification" in window) || Notification.permission !== "granted") return;
+  const opt = { body, tag: "ee-net", renotify: true, icon: "icon-192.png", badge: "icon-192.png", vibrate: [250, 120, 250] };
+  const plain = () => { try { new Notification(title, opt); } catch (e) {} };
+  if ("serviceWorker" in navigator) navigator.serviceWorker.getRegistration().then((r) => (r ? r.showNotification(title, opt) : plain())).catch(plain);
+  else plain();
+}
+// ruhusa ya notifications inaombwa mara ya kwanza unapobonyeza kitu (browser zinataka hivyo)
+document.addEventListener("click", function askOnce() {
+  document.removeEventListener("click", askOnce, true);
+  try { if ("Notification" in window && Notification.permission === "default") Notification.requestPermission(); } catch (e) {}
+}, true);
+
+function offlineBlocked() {
+  eeToast("📵 Hakuna mtandao — HAIJAHIFADHIWA. Ulichoandika kiko salama hapa. Subiri mtandao urudi, kisha bonyeza tena.", true);
+  try { navigator.vibrate && navigator.vibrate(200); } catch (e) {}
+}
+// kila kitendo kinachoandika data kinalindwa
+[
+  "addProduct", "archiveDelivery", "archiveEntry", "archiveRepFolder", "archiveReportRow", "archiveCustomerSales",
+  "changeAppPassword", "changeReportsPassword", "deleteCharge", "deleteDelivery", "deleteMainExpense", "deleteMovement",
+  "deletePayment", "deleteSale", "deleteSaleFile", "handleLogoUpload", "importBulkProducts", "mergeAccounts", "mergeAllDuplicates",
+  "permanentlyDeleteProduct", "purgeSalesForever", "purgeAfterPdf", "purgeRepFolder", "rcvDeleteSelected", "recordPayment",
+  "removeLogo", "removePhoto", "renameProduct", "repairStock", "restoreEntry", "restoreProduct", "restorePurge", "restoreRepFolder",
+  "restoreReportRow", "restoreSaleFile", "saveCategory", "saveEditedCharge", "saveEditedSale", "saveLimit", "saveMainExpense",
+  "saveMovementEdit", "savePhotoTaker", "saveProductPrice", "seedAllProducts", "submitAddCharge", "submitDelivery",
+  "submitDispatchStock", "submitEntry", "submitSale", "trashProduct", "undoReportClear", "mergeSimilarNames",
+].forEach((n) => {
+  const fn = window[n];
+  if (typeof fn !== "function") return;
+  window[n] = function () {
+    if (eeOffline()) { offlineBlocked(); return; }
+    return fn.apply(this, arguments);
+  };
+});
+
+(function netWatch() {
+  let was = null, since = 0;
+  const style = document.createElement("style");
+  style.textContent = "body.ee-offline .btn-primary{opacity:.45;filter:grayscale(.6)}body.ee-offline .btn-primary::after{content:' 📵'}";
+  document.head.appendChild(style);
+  function tick() {
+    const off = eeOffline();
+    document.body && document.body.classList.toggle("ee-offline", off);
+    if (was === null) { was = off; return; }
+    if (off === was) { since = 0; return; }
+    // badiliko likae sekunde 4 kabla ya kutoa taarifa (si kila kukatika kwa sekunde moja)
+    if (!since) { since = Date.now(); return; }
+    if (Date.now() - since < 4000) return;
+    was = off; since = 0;
+    if (off) { eeNotify("📵 Hakuna mtandao", "Wadai na Wadaiwa: huwezi kuhifadhi mpaka mtandao urudi. Ulichoandika hakipotei."); eeToast("📵 Mtandao umekatika — huwezi kuhifadhi mpaka urudi.", true); }
+    else { eeNotify("✅ Mtandao umerudi", "Wadai na Wadaiwa: unaweza kuhifadhi sasa."); eeToast("✅ Mtandao umerudi — unaweza kuhifadhi sasa."); mergeFlush(); }
+  }
+  setInterval(tick, 1000);
+  window.addEventListener("online", tick); window.addEventListener("offline", tick);
+})();
+
+/* =====================================================================
+   🔄 TOLEO + KUJISASISHA YENYEWE
+   Chini ya skrini: "Toleo v64" na kitufe cha 🔄 Reload.
+   Kila dakika 2 (na app ikirudi kwenye skrini) inaangalia GitHub. Toleo jipya likipanda,
+   inajireload YENYEWE — lakini inasubiri kwanza: kama unaandika, inasubiri mpaka uache
+   kuandika (sekunde 20), na data zinazotumwa zimalize kufika. Fomu ambayo hujaisave
+   inahifadhiwa kwanza (rasimu) na kurudishwa ukurasa ukifunguka upya.
+   ===================================================================== */
+(function () {
+  const mine = (() => { const s = [...document.scripts].map((x) => x.src).find((x) => /app\.js\?v=/.test(x)); const m = s && s.match(/\?v=([\w.-]+)/); return m ? m[1] : null; })();
+  let newVer = null, lastInput = 0;
+  ["input", "keydown", "pointerdown"].forEach((ev) => document.addEventListener(ev, () => { lastInput = Date.now(); }, true));
+
+  const foot = document.createElement("div");
+  foot.id = "ee-ver";
+  foot.style.cssText = "position:fixed;left:8px;bottom:calc(6px + env(safe-area-inset-bottom,0px));z-index:9997;display:flex;align-items:center;gap:6px;font:600 11px system-ui,sans-serif;background:rgba(17,24,39,.82);color:#e5e7eb;padding:4px 6px 4px 10px;border-radius:20px;box-shadow:0 2px 10px rgba(0,0,0,.25)";
+  function paint() {
+    const txt = newVer ? `🆕 Toleo jipya — linajisasisha…` : `Toleo ${APP_VERSION}`;
+    foot.innerHTML = `<span>${txt}</span><button title="Pakia upya (Reload)" style="border:0;border-radius:14px;padding:3px 9px;font:700 11px system-ui;cursor:pointer;background:${newVer ? "#10b981" : "#374151"};color:#fff">🔄 Reload</button>`;
+    foot.querySelector("button").onclick = () => reloadNow(true);
+  }
+  function busySending() { return !!_flushP || Object.keys(MERGE_PENDING).some((f) => mergeHasPending(f)); }
+  function reloadNow(manual) {
+    if (eeOffline()) { eeToast("📵 Hakuna mtandao — subiri mtandao urudi kabla ya kureload.", true); return; }
+    if (manual && busySending()) { eeToast("⏳ Data bado zinatumwa cloud — subiri sekunde chache, kisha jaribu tena.", true); mergeFlush(); return; }
+    try { window.__rasimuSave && window.__rasimuSave(); } catch (e) {}
+    window.__eeReloading = true;
+    location.replace(location.pathname + "?v=" + Date.now() + location.hash);
+  }
+  function tryAuto() {
+    if (!newVer) return;
+    if (eeOffline() || busySending()) return;            // subiri mtandao + data zifike kwanza
+    if (Date.now() - lastInput < 20000) return;          // unaandika — subiri uache
+    const a = document.activeElement;
+    if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && Date.now() - lastInput < 60000) return;
+    reloadNow(false);
+  }
+  function check() {
+    if (!mine || newVer || navigator.onLine === false) return Promise.resolve();
+    return fetch(location.pathname + "?nocache=" + Date.now(), { cache: "no-store" }).then((r) => (r.ok ? r.text() : "")).then((html) => {
+      const m = html.match(/app\.js\?v=([\w.-]+)/);
+      if (m && m[1] !== mine) { newVer = m[1]; paint(); tryAuto(); }
+    }).catch(() => {});
+  }
+  function mount() { if (!document.body) return setTimeout(mount, 200); document.body.appendChild(foot); paint(); }
+  mount();
+  setTimeout(check, 4000);
+  setInterval(check, 2 * 60 * 1000);
+  setInterval(tryAuto, 5000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) { check(); tryAuto(); } });
+  window.__eeUpdate = { check, tryAuto, reloadNow, state: () => ({ mine, newVer }) };
 })();

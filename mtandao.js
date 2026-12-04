@@ -94,7 +94,7 @@
     }
     b.style.background = off ? "#fca5a5" : "#fde68a";
     var t = off
-      ? "📵 Hakuna internet - USIREFRESH. Kazi yako inahifadhiwa kwenye kifaa hiki na itatumwa yenyewe internet ikirudi."
+      ? "📵 Hakuna mtandao — HUWEZI KUHIFADHI mpaka mtandao urudi. Ulichoandika hakipotei. USIREFRESH."
       : "⏳ Data zinatumwa polepole (internet dhaifu) - acha mfumo wazi, zitafika zenyewe.";
     if (b.textContent !== t) b.textContent = t;
   }
