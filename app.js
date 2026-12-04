@@ -30,7 +30,7 @@ if (CONFIG_IS_SET) {
   docRef = db.collection("wadai_na_wadaiwa").doc("data");
 }
 
-const APP_VERSION = "v66";
+const APP_VERSION = "v67";
 let STATE = { posSales: [], entries: [], products: [], stockItems: [], stockMovements: [], sales: [], deliveries: [], settings: { appPassword: null, reportsPassword: "eric1234" } };
 let STATE_LOADED = false;
 let AUTH_READY = false;
@@ -2891,6 +2891,7 @@ function renderProductsPage() {
     ${renderProductsByLetter(active)}
   </div>
   ${renderSimilarPanel()}
+  ${renderZeroPanel()}
 
   <div class="panel settings-panel" style="margin-top:16px">
     <h3>➕ Add Product</h3>
@@ -6831,6 +6832,83 @@ function renderSimilarPanel() {
       ${totalSel ? `<div style="position:sticky;bottom:44px;margin-top:10px;text-align:center"><button class="btn" style="background:#dc2626;color:#fff;font-weight:800;box-shadow:0 6px 20px rgba(0,0,0,.3)" onclick="simDeleteAll()">🗑️ Futa YOTE niliyochagua (${totalSel})</button></div>` : ""}`}
   </div>`;
 }
+// ---------- ukurasa wa Products: bidhaa zenye stock 0 (Dukani + Godown), chagua (✓) na ufute ----------
+function zeroStockList() {
+  const byName = new Map();
+  STATE.stockItems.forEach((it) => { const k = normName(it.name); const r = byName.get(k) || { d: 0, g: 0, ids: [] }; if ((it.store || "dukani") === "godown") r.g += qtyOf(it.id); else r.d += qtyOf(it.id); r.ids.push(it.id); byName.set(k, r); });
+  return STATE.products.filter((p) => !p.deleted).map((p) => {
+    const s = byName.get(normName(p.name));
+    return { id: p.id, name: p.name, d: s ? s.d : 0, g: s ? s.g : 0, everStock: !!s };
+  }).filter((x) => x.d + x.g <= 0).sort((a, b) => a.name.localeCompare(b.name));
+}
+function zeroVisible() {
+  const q = (UI.zeroSearch || "").trim().toLowerCase(), f = UI.zeroFilter || "all";
+  return (UI.zeroList || []).filter((x) => (f === "all" || (f === "was" ? x.everStock : !x.everStock)) && (!q || x.name.toLowerCase().includes(q)));
+}
+function zeroToggle(id, on) { UI.zeroSel = UI.zeroSel || {}; if (on) UI.zeroSel[id] = true; else delete UI.zeroSel[id]; rerender(); }
+function zeroSelectVisible(on) { UI.zeroSel = UI.zeroSel || {}; zeroVisible().forEach((x) => { if (on) UI.zeroSel[x.id] = true; else delete UI.zeroSel[x.id]; }); rerender(); }
+// futa MAZIMA: Products + Dukani + Godown + picha. Mauzo ya zamani yanabaki kama yalivyo.
+function deleteZeroSelected() {
+  const sel = UI.zeroSel || {};
+  const list = (UI.zeroList || []).filter((x) => sel[x.id]);
+  if (!list.length) return eeToast("Hujachagua (✓) bidhaa yoyote.", true);
+  // hakikisha bado ni 0 (huenda mzigo umeingia sasa hivi kwenye kifaa kingine)
+  const fresh = new Map(zeroStockList().map((x) => [x.id, x]));
+  const go = list.filter((x) => fresh.has(x.id));
+  const skipped = list.length - go.length;
+  if (!go.length) return eeToast("Bidhaa ulizochagua zina stock sasa — hazijafutwa.", true);
+  if (!confirm(`Futa bidhaa ${go.length} zenye stock 0 MAZIMA?\n\n${go.slice(0, 15).map((x) => "• " + x.name).join("\n")}${go.length > 15 ? `\n… na nyingine ${go.length - 15}` : ""}\n\n✔ Zinaondoka Products, Dukani, Godown na picha zake\n✔ Mauzo ya zamani yanabaki kama yalivyo\n\nHaiwezi kurudishwa.`)) return;
+  const names = new Set(go.map((x) => normName(x.name)));
+  const pids = new Set(go.map((x) => x.id));
+  const itemIds = new Set(STATE.stockItems.filter((it) => names.has(normName(it.name))).map((it) => it.id));
+  STATE.products = STATE.products.filter((p) => !pids.has(p.id));
+  STATE.stockItems = STATE.stockItems.filter((it) => !itemIds.has(it.id));
+  STATE.stockMovements = STATE.stockMovements.filter((m) => !itemIds.has(m.itemId));
+  // kumbukumbu za mizigo zinabaki (historia), ila hazielekezi tena kwenye bidhaa iliyofutwa — ukaguzi hautairudisha
+  STATE.deliveries = STATE.deliveries.map((d) => (d.rows || []).some((r) => itemIds.has(r.itemId)) ? { ...d, rows: d.rows.map((r) => (itemIds.has(r.itemId) ? { ...r, itemId: null, movementId: null } : r)) } : d);
+  invalidateStock(); invalidateLookups();
+  saveAtomic(["products", "stockItems", "stockMovements", "deliveries"]);
+  try {
+    const batch = db.batch(); let n = 0;
+    go.forEach((x) => { if (photoOf(x.name)) { batch.delete(colRef.doc(imgDocId(x.name))); n++; } });
+    if (n) batch.commit().catch(onSaveError);
+  } catch (e) {}
+  UI.zeroSel = {}; UI.zeroList = zeroStockList();
+  eeToast(`✅ Bidhaa ${go.length} zimefutwa.${skipped ? ` (${skipped} hazikufutwa — zina stock sasa)` : ""}`);
+  rerender();
+}
+function renderZeroPanel() {
+  const list = UI.zeroList;
+  const sel = UI.zeroSel || {};
+  const nSel = (list || []).filter((x) => sel[x.id]).length;
+  const vis = list ? zeroVisible() : [];
+  const lim = UI.zeroLimit || 100;
+  const allVisOn = vis.length && vis.every((x) => sel[x.id]);
+  const f = UI.zeroFilter || "all";
+  const cnt = (k) => (list || []).filter((x) => k === "all" || (k === "was" ? x.everStock : !x.everStock)).length;
+  const tab = (k, label) => `<button class="btn btn-sm ${f === k ? "btn-primary" : "btn-ghost"}" onclick="UI.zeroFilter='${k}';UI.zeroLimit=100;rerender();">${label} (${cnt(k)})</button>`;
+  return `<div class="panel" style="margin-top:12px;border:2px solid #6366f1">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+      <h3 style="margin:0">0️⃣ Bidhaa zenye stock 0${list ? ` (${list.length})` : ""}</h3>
+      <button class="btn btn-sm btn-primary" onclick="UI.zeroList=zeroStockList();UI.zeroSel={};UI.zeroLimit=100;rerender();">${list ? "🔄 Tafuta upya" : "🔎 Onyesha bidhaa zenye stock 0"}</button>
+    </div>
+    ${!list ? `<p style="font-size:12px;color:#6b7280;margin:6px 0 0">Bidhaa zote za Products ambazo Dukani + Godown ni 0. Weka ✓ kwenye unazotaka kufuta.</p>`
+    : !list.length ? `<p class="settings-msg ok">✅ Hakuna bidhaa yenye stock 0.</p>`
+    : `<div style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 0">${tab("all", "Zote")}${tab("was", "Zilikuwa na stock, sasa 0")}${tab("never", "Hazijawahi kuingia stock")}</div>
+      <input id="zero-search-input" type="search" autocomplete="off" class="field field-sm" placeholder="🔍 Tafuta jina…" value="${esc(UI.zeroSearch || "")}" oninput="UI.zeroSearch=this.value;UI.zeroLimit=100;softRerender(250)" style="width:100%;margin-bottom:6px">
+      <label style="display:flex;gap:6px;align-items:center;font-size:12.5px;font-weight:700;padding:4px 6px;cursor:pointer"><input type="checkbox" ${allVisOn ? "checked" : ""} onchange="zeroSelectVisible(this.checked)"> Chagua zote zinazoonekana (${vis.length})</label>
+      <div style="max-height:420px;overflow:auto;border:1px solid var(--line);border-radius:8px">
+        ${vis.slice(0, lim).map((x) => `<label style="display:flex;gap:8px;align-items:center;font-size:12.5px;padding:5px 8px;border-bottom:1px solid var(--line);cursor:pointer;${sel[x.id] ? "background:rgba(220,38,38,.10);text-decoration:line-through;" : ""}">
+          <input type="checkbox" ${sel[x.id] ? "checked" : ""} onchange="zeroToggle(${esc(JSON.stringify(x.id))}, this.checked)">
+          <span style="flex:1">${esc(x.name)}</span>
+          <span style="font-size:10.5px;color:#8290a4;white-space:nowrap">${x.everStock ? `Dukani ${x.d} · Godown ${x.g}` : "haijawahi kuwa stock"}</span>
+        </label>`).join("") || `<p class="empty-note" style="margin:8px">Hakuna.</p>`}
+      </div>
+      ${vis.length > lim ? `<button class="history-toggle" onclick="UI.zeroLimit=${lim + 200};rerender();">Onyesha zaidi (${vis.length - lim} zimebaki) ▼</button>` : ""}
+      ${nSel ? `<div style="position:sticky;bottom:44px;margin-top:10px;text-align:center"><button class="btn" style="background:#dc2626;color:#fff;font-weight:800;box-shadow:0 6px 20px rgba(0,0,0,.3)" onclick="deleteZeroSelected()">🗑️ Futa niliyochagua (${nSel})</button></div>` : ""}`}
+  </div>`;
+}
+
 /* =====================================================================
    📵 HAKUNA MTANDAO = HAKUNA KUHIFADHI
    Mtandao (au muunganiko na cloud) ukikatika, vitufe vya kuhifadhi havifanyi kazi mpaka
@@ -6877,7 +6955,7 @@ function offlineBlocked() {
   "removeLogo", "removePhoto", "renameProduct", "repairStock", "restoreEntry", "restoreProduct", "restorePurge", "restoreRepFolder",
   "restoreReportRow", "restoreSaleFile", "saveCategory", "saveEditedCharge", "saveEditedSale", "saveLimit", "saveMainExpense",
   "saveMovementEdit", "savePhotoTaker", "saveProductPrice", "seedAllProducts", "submitAddCharge", "submitDelivery",
-  "submitDispatchStock", "submitEntry", "submitSale", "trashProduct", "undoReportClear", "mergeSimilarNames", "simDeleteAll", "simDeleteGroup",
+  "submitDispatchStock", "submitEntry", "submitSale", "trashProduct", "undoReportClear", "mergeSimilarNames", "simDeleteAll", "simDeleteGroup", "deleteZeroSelected",
 ].forEach((n) => {
   const fn = window[n];
   if (typeof fn !== "function") return;
