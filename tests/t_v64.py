@@ -40,7 +40,7 @@ with sync_playwright() as pw:
         if "gstatic" in u or "googleapis" in u: return r.fulfill(body="", content_type="application/javascript")
         if "fonts.g" in u or "jsdelivr" in u: return r.fulfill(body="", content_type="text/css")
         if NEWVER["v"] and "nocache=" in u:
-            html = open(os.path.join(ROOT, "index.html")).read().replace("app.js?v=101", "app.js?v=" + NEWVER["v"])
+            html = open(os.path.join(ROOT, "index.html")).read().replace("app.js?v=102", "app.js?v=" + NEWVER["v"])
             return r.fulfill(body=html, content_type="text/html")
         return r.continue_()
     ctx.route("**/*", route)
@@ -58,7 +58,7 @@ with sync_playwright() as pw:
     ok("Ziangalie hapa" in p.content() and "Kiatu cha breki X" in p.content(), "ukaguzi unaonyesha majina ya bidhaa zisizo Products")
     J("STATE.stockItems=STATE.stockItems.filter(i=>i.id!=='np1'); setPage('dashboard'); 0")
     # --- toleo chini
-    ok("Toleo v69" in (p.inner_text("#ee-ver") or ""), "toleo linaonekana chini: " + p.inner_text("#ee-ver"))
+    ok("Toleo v70" in (p.inner_text("#ee-ver") or ""), "toleo linaonekana chini: " + p.inner_text("#ee-ver"))
 
     # --- majina yanayofanana kwenye fomu ya mzigo
     J("setPage('mainstore'); startReceiveStock('dukani')"); p.wait_for_timeout(200)
@@ -136,14 +136,26 @@ with sync_playwright() as pw:
     p.emulate_media(media="print"); J("window.print=()=>{}; printZeroList()");
     ok("BIDHAA ZENYE STOCK 0" in J("document.getElementById('ee-print-sheet').textContent") and "Taa ya nyuma Z" in J("document.getElementById('ee-print-sheet').textContent") and J("getComputedStyle(document.getElementById('app')||document.body.firstElementChild).display")=="none", "print: karatasi ina orodha, mengine yamefichwa")
     p.emulate_media(media="screen")
-    J("zeroToggle('z1',true); zeroToggle('z2',true)"); p.wait_for_timeout(200)
+    J("zeroToggle('taayanyumaz',true); zeroToggle('mirrorzx',true)"); p.wait_for_timeout(200)
     ok("Futa niliyochagua (2)" in p.content(), "kitufe cha kufuta kinaonekana")
     J("deleteZeroSelected()"); p.wait_for_timeout(600)
     ok(not J("STATE.products.some(p=>p.id==='z1'||p.id==='z2')") and not J("STATE.stockItems.some(i=>i.id==='zi2')") and not J("STATE.stockMovements.some(m=>m.itemId==='zi2')"), "zimefutwa Products + stock")
     ok(J("stockHealth().total") == 0 or "zi2" not in str(J("stockHealth().missingItems")), "ukaguzi hauzirudishi")
+    # stock-only (haipo Products) + Dukani 0 tu
+    J("STATE.stockItems.push({id:'so1',name:'Kioo cha taa Q',store:'dukani',category:'Normal goods'},{id:'sd1',name:'Sporket BM 125',store:'godown',category:'Normal goods'}); STATE.stockMovements.push({id:'sdm',itemId:'sd1',type:'in',qty:3,date:'2026-11-01'}); STATE.stockMovements.push({id:'cout',itemId:'c',type:'out',qty:4,date:'2026-11-05'}); invalidateStock(); zeroScope('both'); 0"); p.wait_for_timeout(200)
+    zl = J("UI.zeroList.map(x=>x.name)")
+    ok("Kioo cha taa Q" in zl and "haipo Products" in p.content(), "inaonyesha bidhaa za stock zisizo Products: %s" % zl)
+    ok("Sporket BM 125" not in zl, "BM 125 (Dukani 0, Godown 3) haiko kwenye 'Zote 0'")
+    J("zeroScope('dukani')"); zl = J("UI.zeroList.map(x=>x.name)")
+    ok("Sporket BM 125" in zl, "Dukani 0: BM 125 inaonekana")
+    J("zeroToggle('sporketbm125',true); deleteZeroSelected()"); p.wait_for_timeout(500)
+    ok(not J("STATE.stockItems.some(i=>i.id==='c')") and J("STATE.stockItems.some(i=>i.id==='sd1')") and J("STATE.products.some(p=>p.name==='Sporket BM 125')"), "Dukani 0: imefutwa Dukani tu, Godown + Products zinabaki")
+    # jina la Products linalotofautiana kidogo na la stock (lina stock) -> si 0
+    J("STATE.products.push({id:'tw1',name:'Sprocket BM 150'}); zeroScope('both'); 0")
+    ok("Sprocket BM 150" not in J("UI.zeroList.map(x=>x.name)") and "HAZIJAISHA" in p.content(), "jina linalofanana lenye stock halionekani kama 0 (linaonyeshwa kwenye onyo)")
     # --- kujisasisha: toleo jipya + fomu wazi (rasimu) -> inareload na kurudisha fomu
     J("startReceiveStock('godown'); UI.stockForm.supplier='Rasimu Test'; rerender()")
-    NEWVER["v"] = "102"
+    NEWVER["v"] = "103"
     p.keyboard.press("Shift")                       # mtumiaji "anaandika" sasa hivi
     J("window.__notReloaded = 1; __eeUpdate.check(); 0"); p.wait_for_timeout(6000)
     ok(J("window.__notReloaded === 1") and "Toleo jipya" in p.inner_text("#ee-ver"), "toleo jipya limegunduliwa, lakini inasubiri (unaandika)")
