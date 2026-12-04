@@ -30,7 +30,7 @@ if (CONFIG_IS_SET) {
   docRef = db.collection("wadai_na_wadaiwa").doc("data");
 }
 
-const APP_VERSION = "v68";
+const APP_VERSION = "v69";
 let STATE = { posSales: [], entries: [], products: [], stockItems: [], stockMovements: [], sales: [], deliveries: [], settings: { appPassword: null, reportsPassword: "eric1234" } };
 let STATE_LOADED = false;
 let AUTH_READY = false;
@@ -6887,21 +6887,31 @@ const ZERO_HEAD = ["#", "Bidhaa", "Dukani", "Godown", "Hali", "Bei ya kuuza", "A
 function printZeroList() {
   const { vis, title, rows } = zeroPrintData();
   if (!vis.length) return eeToast("Hakuna bidhaa za kuprint.", true);
+  // tumia njia ya kuprint ya system (#print-root + body.printing) — ndiyo inayofanya kazi kwenye simu na PC
   let el = document.getElementById("ee-print-sheet");
-  if (!el) {
-    el = document.createElement("div"); el.id = "ee-print-sheet"; document.body.appendChild(el);
-    const st = document.createElement("style");
-    st.textContent = "#ee-print-sheet{display:none}@media print{body>*:not(#ee-print-sheet){display:none!important}#ee-print-sheet{display:block!important;color:#000;font:11pt system-ui,Arial,sans-serif}#ee-print-sheet table{width:100%;border-collapse:collapse}#ee-print-sheet th,#ee-print-sheet td{border:1px solid #555;padding:4px 6px;text-align:left}#ee-print-sheet th{background:#e5e7eb}#ee-print-sheet tr{page-break-inside:avoid}}";
-    document.head.appendChild(st);
-  }
-  el.innerHTML = `<h2 style="text-align:center;margin:0">E.E.MSANGO COMPANY LIMITED</h2>
-    <h3 style="text-align:center;margin:4px 0">BIDHAA ZENYE STOCK 0 — ${esc(title)}</h3>
-    <div style="text-align:center;font-size:10pt;margin-bottom:8px">Tarehe: ${todayStr()} · Bidhaa ${vis.length}</div>
-    <table><thead><tr>${ZERO_HEAD.map((h) => `<th>${h}</th>`).join("")}</tr></thead>
-    <tbody>${rows.map((r) => `<tr>${r.map((c, i) => `<td${i === 6 ? ' style="width:90px"' : ""}>${esc(String(c))}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+  if (!el) { el = document.createElement("div"); el.id = "ee-print-sheet"; el.style.display = "none"; document.body.appendChild(el); }
+  const th = "border:1px solid #0b1b30;padding:6px 7px;background:#0b1b30;color:#fff;font-size:11px;text-align:left;-webkit-print-color-adjust:exact;print-color-adjust:exact";
+  const td = (i, z) => `border:1px solid #c7ccd4;padding:5px 7px;font-size:11.5px;${z ? "background:#f1f4f8;-webkit-print-color-adjust:exact;print-color-adjust:exact;" : ""}${i === 1 ? "font-weight:600;" : ""}${i === 6 ? "width:90px;" : ""}`;
+  el.innerHTML = `<div class="receipt-print" style="font-family:system-ui,Arial,sans-serif;color:#111;padding:6px">
+    <div style="text-align:center;border-bottom:3px solid #0b1b30;padding-bottom:8px;margin-bottom:10px">
+      <div style="font-size:20px;font-weight:800;letter-spacing:.5px">E.E.MSANGO COMPANY LIMITED</div>
+      <div style="font-size:11px;color:#444">Spea za pikipiki · TIN 118-065-771 · Arusha</div>
+      <div style="font-size:15px;font-weight:800;margin-top:8px">BIDHAA ZENYE STOCK 0</div>
+      <div style="font-size:11.5px;color:#333">${esc(title)} · Tarehe: ${todayStr()} · Bidhaa ${vis.length}</div>
+    </div>
+    <table style="width:100%;border-collapse:collapse">
+      <thead><tr>${ZERO_HEAD.map((h) => `<th style="${th}">${h}</th>`).join("")}</tr></thead>
+      <tbody>${rows.map((r, ri) => `<tr>${r.map((c, i) => `<td style="${td(i, ri % 2)}">${esc(String(c))}</td>`).join("")}</tr>`).join("")}</tbody>
+    </table>
+    <div style="display:flex;justify-content:space-between;margin-top:28px;font-size:11.5px">
+      <div>Imeandaliwa na: ____________________</div><div>Sahihi: ____________________</div>
+    </div>
+  </div>`;
+  const root = document.getElementById("print-root");
+  if (root) { root.innerHTML = ""; root.appendChild(el.firstElementChild.cloneNode(true)); document.body.classList.add("printing"); }
   const done = () => { el.innerHTML = ""; window.removeEventListener("afterprint", done); };
   window.addEventListener("afterprint", done);
-  window.print();
+  setTimeout(() => window.print(), 50);
 }
 async function pdfZeroList() {
   const { vis, title, rows } = zeroPrintData();
