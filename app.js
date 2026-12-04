@@ -30,7 +30,7 @@ if (CONFIG_IS_SET) {
   docRef = db.collection("wadai_na_wadaiwa").doc("data");
 }
 
-const APP_VERSION = "v65";
+const APP_VERSION = "v66";
 let STATE = { posSales: [], entries: [], products: [], stockItems: [], stockMovements: [], sales: [], deliveries: [], settings: { appPassword: null, reportsPassword: "eric1234" } };
 let STATE_LOADED = false;
 let AUTH_READY = false;
@@ -6703,13 +6703,13 @@ function pickSimilarName(rowId, name) {
 }
 
 // ---------- kuunganisha: jina sahihi linabaki, mengine yanafutika mazima ----------
-function mergeSimilarNames(keepName, dropNames) {
+function mergeSimilarNames(keepName, dropNames, noAsk) {
   const keepN = normName(keepName);
   const dropN = new Set((dropNames || []).map(normName).filter((k) => k && k !== keepN));
   if (!dropN.size) return;
   const allN = new Set([keepN, ...dropN]);
   const moving = [...dropN].map((k) => { const s = nameStock(k); return s.found ? ` (Dukani ${s.d}, Godown ${s.g})` : ""; });
-  if (!confirm(`Futa majina haya MAZIMA na ubaki na "${keepName}" tu?\n\n${[...dropN].map((k, i) => "• " + ((dropNames.find((n) => normName(n) === k)) || k) + moving[i]).join("\n")}\n\n✔ Stock yao inahamia "${keepName}"\n✔ Mauzo ya zamani yanabadilishwa jina kuwa "${keepName}"\n✔ Yanaondoka Products, Dukani, Godown na picha zake\n\nHaiwezi kurudishwa.`)) return;
+  if (!noAsk && !confirm(`Futa majina haya MAZIMA na ubaki na "${keepName}" tu?\n\n${[...dropN].map((k, i) => "• " + ((dropNames.find((n) => normName(n) === k)) || k) + moving[i]).join("\n")}\n\n✔ Stock yao inahamia "${keepName}"\n✔ Mauzo ya zamani yanabadilishwa jina kuwa "${keepName}"\n✔ Yanaondoka Products, Dukani, Godown na picha zake\n\nHaiwezi kurudishwa.`)) return;
 
   const today = todayStr();
   const remap = new Map();   // id ya bidhaa inayofutwa -> id ya inayobaki
@@ -6775,31 +6775,62 @@ function mergeSimilarNames(keepName, dropNames) {
 
   // fomu ya mzigo iliyo wazi: safisha
   if (UI.stockForm) UI.stockForm.rows.forEach((r) => { if (dropN.has(normName(r.name))) r.name = keepName; if (r.simOthers) r.simOthers = r.simOthers.filter((x) => !dropN.has(normName(x))); });
-  UI.simGroups = null;
+  if (UI.simGroups) { UI.simGroups = allSimilarGroups(); UI.simDel = {}; UI.simKeep = {}; }
   eeToast(`✅ Imeunganishwa: sasa ni "${keepName}" tu.`);
   rerender();
 }
 
-// ---------- ukurasa wa Products: tafuta makundi yote ----------
+// ---------- ukurasa wa Products: tafuta makundi yote, chagua (✓) unazotaka kufuta ----------
+function simSel(gi) { UI.simDel = UI.simDel || {}; return (UI.simDel[gi] = UI.simDel[gi] || {}); }
+function simToggle(gi, name, on) { const s = simSel(gi); if (on) s[name] = true; else delete s[name]; rerender(); }
+// jina litakalobaki (linapokea stock ya zilizofutwa): uliyochagua, au la kwanza ambalo halifutwi
+function simKeepOf(gi, g) {
+  const del = simSel(gi), left = g.filter((e) => !del[e.name]);
+  const k = (UI.simKeep || {})[gi];
+  return left.find((e) => e.name === k) ? k : left.length ? left[0].name : null;
+}
+function simDeleteGroup(gi) {
+  const g = (UI.simGroups || [])[gi]; if (!g) return;
+  const drops = g.filter((e) => simSel(gi)[e.name]).map((e) => e.name);
+  const keep = simKeepOf(gi, g);
+  if (!drops.length) return eeToast("Chagua (✓) jina unalotaka kufuta kwanza.", true);
+  if (!keep) return eeToast("Acha angalau jina MOJA lisifutwe — ndilo litakalopokea stock.", true);
+  mergeSimilarNames(keep, drops);
+}
+function simDeleteAll() {
+  const jobs = (UI.simGroups || []).map((g, gi) => ({ g, gi, drops: g.filter((e) => simSel(gi)[e.name]).map((e) => e.name), keep: simKeepOf(gi, g) })).filter((j) => j.drops.length);
+  if (!jobs.length) return eeToast("Hujachagua (✓) jina lolote la kufuta.", true);
+  if (jobs.some((j) => !j.keep)) return eeToast("Kila kundi lazima libaki na jina MOJA lisilofutwa.", true);
+  if (!confirm(`Futa majina ${jobs.reduce((a, j) => a + j.drops.length, 0)} uliyochagua MAZIMA?\n\n${jobs.map((j) => "• " + j.drops.join(", ") + "  →  stock inahamia \"" + j.keep + "\"").join("\n")}\n\nMauzo ya zamani yanabadilishwa jina. Haiwezi kurudishwa.`)) return;
+  jobs.forEach((j) => mergeSimilarNames(j.keep, j.drops, true));
+}
 function renderSimilarPanel() {
   const groups = UI.simGroups;
+  const totalSel = (groups || []).reduce((a, g, gi) => a + g.filter((e) => simSel(gi)[e.name]).length, 0);
   return `<div class="panel" style="margin-top:12px;border:2px solid #f59e0b">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-      <h3 style="margin:0">🔎 Majina yanayofanana</h3>
-      <button class="btn btn-sm btn-primary" onclick="UI.simGroups=allSimilarGroups();UI.simPick={};rerender();">${groups ? "🔄 Tafuta upya" : "🔎 Tafuta majina yanayojirudia"}</button>
+      <h3 style="margin:0">🔎 Majina yanayofanana${groups && groups.length ? ` (makundi ${groups.length})` : ""}</h3>
+      <button class="btn btn-sm btn-primary" onclick="UI.simGroups=allSimilarGroups();UI.simDel={};UI.simKeep={};rerender();">${groups ? "🔄 Tafuta upya" : "🔎 Tafuta majina yanayojirudia"}</button>
     </div>
-    ${!groups ? `<p style="font-size:12px;color:#6b7280;margin:6px 0 0">Mfano: "sporket bm 150" na "Sporket BM150". Chagua jina sahihi, mengine yanafutika mazima na stock yao inahamia kwenye sahihi.</p>`
+    ${!groups ? `<p style="font-size:12px;color:#6b7280;margin:6px 0 0">Mfano: "sporket bm 150" na "Sporket BM150". Weka alama ✓ kwenye majina unayotaka kufuta — stock yao inahamia kwenye jina linalobaki.</p>`
     : !groups.length ? `<p class="settings-msg ok">✅ Hakuna majina yanayojirudia.</p>`
-    : groups.map((g, gi) => {
-        const sel = (UI.simPick || {})[gi] || g[0].name;
+    : `<p style="font-size:12px;color:#6b7280;margin:6px 0">Weka ✓ kwenye majina unayotaka <b>kufuta</b>. Ambayo huja-✓ yanabaki. Stock ya yaliyofutwa inahamia kwenye jina lenye ⭐.</p>
+      ${groups.map((g, gi) => {
+        const del = simSel(gi), keep = simKeepOf(gi, g), n = g.filter((e) => del[e.name]).length;
         return `<div style="border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-top:8px">
-          ${g.map((e) => `<label style="display:flex;gap:6px;align-items:center;font-size:12.5px;padding:2px 0;cursor:pointer"><input type="radio" name="simg${gi}" ${normName(sel) === e.key ? "checked" : ""} onchange="UI.simPick=UI.simPick||{};UI.simPick[${gi}]=${esc(JSON.stringify(e.name))};rerender();"> ${simChoiceLabel(e)}</label>`).join("")}
-          <button class="btn btn-sm" style="margin-top:6px;background:#dc2626;color:#fff" onclick="mergeSimilarNames(${esc(JSON.stringify(sel))}, ${esc(JSON.stringify(g.map((e) => e.name).filter((n) => normName(n) !== normName(sel))))})">✅ Baki na "${esc(sel)}" — futa mengine ${g.length - 1}</button>
+          ${g.map((e) => {
+            const on = !!del[e.name], isKeep = !on && e.name === keep;
+            return `<div style="display:flex;gap:8px;align-items:center;font-size:12.5px;padding:4px 6px;border-radius:6px;${on ? "background:rgba(220,38,38,.10);text-decoration:line-through;" : isKeep ? "background:rgba(16,185,129,.10);" : ""}">
+              <label style="display:flex;gap:6px;align-items:center;cursor:pointer;flex:1"><input type="checkbox" ${on ? "checked" : ""} onchange="simToggle(${gi}, ${esc(JSON.stringify(e.name))}, this.checked)"> ${on ? "🗑️" : ""} ${simChoiceLabel(e)}</label>
+              ${on ? "" : isKeep ? `<span style="font-size:11px;font-weight:700;color:#059669">⭐ linabaki</span>` : `<button class="btn btn-sm btn-ghost" style="padding:2px 8px;font-size:11px" onclick="UI.simKeep=UI.simKeep||{};UI.simKeep[${gi}]=${esc(JSON.stringify(e.name))};rerender();">⭐ Fanya hili libaki</button>`}
+            </div>`;
+          }).join("")}
+          ${n ? `<button class="btn btn-sm" style="margin-top:6px;background:#dc2626;color:#fff" onclick="simDeleteGroup(${gi})">🗑️ Futa ${n} niliyochagua → stock inahamia "${esc(keep || "?")}"</button>` : ""}
         </div>`;
       }).join("")}
+      ${totalSel ? `<div style="position:sticky;bottom:44px;margin-top:10px;text-align:center"><button class="btn" style="background:#dc2626;color:#fff;font-weight:800;box-shadow:0 6px 20px rgba(0,0,0,.3)" onclick="simDeleteAll()">🗑️ Futa YOTE niliyochagua (${totalSel})</button></div>` : ""}`}
   </div>`;
 }
-
 /* =====================================================================
    📵 HAKUNA MTANDAO = HAKUNA KUHIFADHI
    Mtandao (au muunganiko na cloud) ukikatika, vitufe vya kuhifadhi havifanyi kazi mpaka
@@ -6846,7 +6877,7 @@ function offlineBlocked() {
   "removeLogo", "removePhoto", "renameProduct", "repairStock", "restoreEntry", "restoreProduct", "restorePurge", "restoreRepFolder",
   "restoreReportRow", "restoreSaleFile", "saveCategory", "saveEditedCharge", "saveEditedSale", "saveLimit", "saveMainExpense",
   "saveMovementEdit", "savePhotoTaker", "saveProductPrice", "seedAllProducts", "submitAddCharge", "submitDelivery",
-  "submitDispatchStock", "submitEntry", "submitSale", "trashProduct", "undoReportClear", "mergeSimilarNames",
+  "submitDispatchStock", "submitEntry", "submitSale", "trashProduct", "undoReportClear", "mergeSimilarNames", "simDeleteAll", "simDeleteGroup",
 ].forEach((n) => {
   const fn = window[n];
   if (typeof fn !== "function") return;

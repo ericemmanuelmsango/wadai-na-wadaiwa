@@ -40,7 +40,7 @@ with sync_playwright() as pw:
         if "gstatic" in u or "googleapis" in u: return r.fulfill(body="", content_type="application/javascript")
         if "fonts.g" in u or "jsdelivr" in u: return r.fulfill(body="", content_type="text/css")
         if NEWVER["v"] and "nocache=" in u:
-            html = open(os.path.join(ROOT, "index.html")).read().replace("app.js?v=97", "app.js?v=" + NEWVER["v"])
+            html = open(os.path.join(ROOT, "index.html")).read().replace("app.js?v=98", "app.js?v=" + NEWVER["v"])
             return r.fulfill(body=html, content_type="text/html")
         return r.continue_()
     ctx.route("**/*", route)
@@ -58,7 +58,7 @@ with sync_playwright() as pw:
     ok("Ziangalie hapa" in p.content() and "Kiatu cha breki X" in p.content(), "ukaguzi unaonyesha majina ya bidhaa zisizo Products")
     J("STATE.stockItems=STATE.stockItems.filter(i=>i.id!=='np1'); setPage('dashboard'); 0")
     # --- toleo chini
-    ok("Toleo v65" in (p.inner_text("#ee-ver") or ""), "toleo linaonekana chini: " + p.inner_text("#ee-ver"))
+    ok("Toleo v66" in (p.inner_text("#ee-ver") or ""), "toleo linaonekana chini: " + p.inner_text("#ee-ver"))
 
     # --- majina yanayofanana kwenye fomu ya mzigo
     J("setPage('mainstore'); startReceiveStock('dukani')"); p.wait_for_timeout(200)
@@ -120,10 +120,17 @@ with sync_playwright() as pw:
     # --- Products: makundi ya majina
     J("STATE.products.push({id:'p9',name:'Brake Pad Boxr'},{id:'p8',name:'Brake pad boxer'}); setPage('products'); UI.simGroups=allSimilarGroups(); rerender()")
     ok(any("Brake" in g[0]["name"] for g in J("UI.simGroups")), "Products: makundi ya majina yanayojirudia yanapatikana")
+    gi = [i for i, g in enumerate(J("UI.simGroups")) if "Brake" in g[0]["name"]][0]
+    J(f"simToggle({gi}, 'Brake Pad Boxr', true)"); p.wait_for_timeout(200)
+    ok("Futa 1 niliyochagua" in p.content() and "⭐ linabaki" in p.content() and "Futa YOTE niliyochagua (1)" in p.content(), "✓ inaonyesha kitufe cha kufuta + ⭐ linalobaki")
+    J(f"simToggle({gi}, 'Brake pad boxer', true); simDeleteGroup({gi})"); p.wait_for_timeout(300)
+    ok("Acha angalau jina MOJA" in (J("(document.getElementById('ee-toast')||{}).textContent") or ""), "haikubali kufuta majina yote ya kundi")
+    J(f"simToggle({gi}, 'Brake pad boxer', false); simDeleteAll()"); p.wait_for_timeout(600)
+    ok(J("STATE.products.filter(p=>/brake pad box/i.test(p.name)).map(p=>p.name)") == ["Brake pad boxer"], "imefuta niliyochagua tu: %s" % J("STATE.products.filter(p=>/brake/i.test(p.name)).map(p=>p.name)"))
 
     # --- kujisasisha: toleo jipya + fomu wazi (rasimu) -> inareload na kurudisha fomu
     J("startReceiveStock('godown'); UI.stockForm.supplier='Rasimu Test'; rerender()")
-    NEWVER["v"] = "98"
+    NEWVER["v"] = "99"
     p.keyboard.press("Shift")                       # mtumiaji "anaandika" sasa hivi
     J("window.__notReloaded = 1; __eeUpdate.check(); 0"); p.wait_for_timeout(6000)
     ok(J("window.__notReloaded === 1") and "Toleo jipya" in p.inner_text("#ee-ver"), "toleo jipya limegunduliwa, lakini inasubiri (unaandika)")
