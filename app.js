@@ -30,7 +30,7 @@ if (CONFIG_IS_SET) {
   docRef = db.collection("wadai_na_wadaiwa").doc("data");
 }
 
-const APP_VERSION = "v64";
+const APP_VERSION = "v65";
 let STATE = { posSales: [], entries: [], products: [], stockItems: [], stockMovements: [], sales: [], deliveries: [], settings: { appPassword: null, reportsPassword: "eric1234" } };
 let STATE_LOADED = false;
 let AUTH_READY = false;
@@ -5292,7 +5292,11 @@ function stockHealthPanel() {
   if (h.missingMoves.length) li.push(`🔢 Idadi ${h.missingMoves.length} za mzigo uliopokelewa hazipo kwenye stock: ${h.missingMoves.slice(0, 6).map((x) => esc(x.r.name) + " " + x.r.qty).join(", ")}${h.missingMoves.length > 6 ? "…" : ""}`);
   if (h.dups.length) li.push(`👯 Bidhaa ${h.dups.length} zimejirudia kwa jina moja (stock imegawanyika): ${h.dups.slice(0, 6).map((g) => esc(g[0].name)).join(", ")}`);
   if (h.spaced.length) li.push(`✏️ Majina ${h.spaced.length} yana nafasi za ziada`);
-  if (h.noProduct.length) li.push(`🏷️ Bidhaa ${h.noProduct.length} za stock hazipo kwenye Products (hazina bei)`);
+  if (h.noProduct.length) {
+    const trashed = new Set(STATE.products.filter((p) => p.deleted).map((p) => normName(p.name)));
+    const rows = h.noProduct.slice().sort((a, b) => a.name.localeCompare(b.name)).map((it) => `<li style="margin:2px 0"><b>${esc(it.name)}</b> <span style="color:#8290a4">· ${(it.store || "dukani") === "godown" ? "🏭 Godown" : "🏪 Dukani"} · stock ${qtyOf(it.id)}${trashed.has(normName(it.name)) ? " · 🗑️ iko kwenye Trash ya Products" : ""}</span></li>`).join("");
+    li.push(`🏷️ Bidhaa ${h.noProduct.length} za stock hazipo kwenye Products (hazina bei ya kuuza) <details open style="margin-top:4px"><summary style="cursor:pointer;font-weight:700">👀 Ziangalie hapa</summary><ol style="margin:4px 0 0;padding-left:18px">${rows}</ol><div style="font-size:11.5px;color:#6b7280;margin-top:4px">Ukibonyeza "Rekebisha sasa" zitaongezwa kwenye Products (bei ya kununua inabaki). Kisha nenda Products uweke <b>bei ya kuuza</b> ya kila moja.</div></details>`);
+  }
   return `<div class="panel" style="margin-top:12px;border:2px solid #f59e0b">
     <h3 style="margin:0 0 6px">🩺 Ukaguzi wa stock — matatizo ${h.total}</h3>
     <ul style="font-size:12.5px;margin:0 0 10px;padding-left:18px">${li.map((x) => `<li>${x}</li>`).join("")}</ul>

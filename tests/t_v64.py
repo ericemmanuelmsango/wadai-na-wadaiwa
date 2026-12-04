@@ -40,7 +40,7 @@ with sync_playwright() as pw:
         if "gstatic" in u or "googleapis" in u: return r.fulfill(body="", content_type="application/javascript")
         if "fonts.g" in u or "jsdelivr" in u: return r.fulfill(body="", content_type="text/css")
         if NEWVER["v"] and "nocache=" in u:
-            html = open(os.path.join(ROOT, "index.html")).read().replace("app.js?v=96", "app.js?v=" + NEWVER["v"])
+            html = open(os.path.join(ROOT, "index.html")).read().replace("app.js?v=97", "app.js?v=" + NEWVER["v"])
             return r.fulfill(body=html, content_type="text/html")
         return r.continue_()
     ctx.route("**/*", route)
@@ -54,8 +54,11 @@ with sync_playwright() as pw:
     unlock()
     cloud = lambda doc: J(f"db.collection('wadai_na_wadaiwa').doc('{doc}').get().then(s=>s.exists?s.data():null)")
 
+    J("STATE.stockItems.push({id:'np1',name:'Kiatu cha breki X',store:'godown',category:'Normal goods'}); setPage('mainstore'); 0"); p.wait_for_timeout(200)
+    ok("Ziangalie hapa" in p.content() and "Kiatu cha breki X" in p.content(), "ukaguzi unaonyesha majina ya bidhaa zisizo Products")
+    J("STATE.stockItems=STATE.stockItems.filter(i=>i.id!=='np1'); setPage('dashboard'); 0")
     # --- toleo chini
-    ok("Toleo v64" in (p.inner_text("#ee-ver") or ""), "toleo linaonekana chini: " + p.inner_text("#ee-ver"))
+    ok("Toleo v65" in (p.inner_text("#ee-ver") or ""), "toleo linaonekana chini: " + p.inner_text("#ee-ver"))
 
     # --- majina yanayofanana kwenye fomu ya mzigo
     J("setPage('mainstore'); startReceiveStock('dukani')"); p.wait_for_timeout(200)
@@ -120,7 +123,7 @@ with sync_playwright() as pw:
 
     # --- kujisasisha: toleo jipya + fomu wazi (rasimu) -> inareload na kurudisha fomu
     J("startReceiveStock('godown'); UI.stockForm.supplier='Rasimu Test'; rerender()")
-    NEWVER["v"] = "97"
+    NEWVER["v"] = "98"
     p.keyboard.press("Shift")                       # mtumiaji "anaandika" sasa hivi
     J("window.__notReloaded = 1; __eeUpdate.check(); 0"); p.wait_for_timeout(6000)
     ok(J("window.__notReloaded === 1") and "Toleo jipya" in p.inner_text("#ee-ver"), "toleo jipya limegunduliwa, lakini inasubiri (unaandika)")
