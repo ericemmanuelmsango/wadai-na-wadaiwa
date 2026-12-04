@@ -40,7 +40,7 @@ with sync_playwright() as pw:
         if "gstatic" in u or "googleapis" in u: return r.fulfill(body="", content_type="application/javascript")
         if "fonts.g" in u or "jsdelivr" in u: return r.fulfill(body="", content_type="text/css")
         if NEWVER["v"] and "nocache=" in u:
-            html = open(os.path.join(ROOT, "index.html")).read().replace("app.js?v=102", "app.js?v=" + NEWVER["v"])
+            html = open(os.path.join(ROOT, "index.html")).read().replace("app.js?v=103", "app.js?v=" + NEWVER["v"])
             return r.fulfill(body=html, content_type="text/html")
         return r.continue_()
     ctx.route("**/*", route)
@@ -58,7 +58,7 @@ with sync_playwright() as pw:
     ok("Ziangalie hapa" in p.content() and "Kiatu cha breki X" in p.content(), "ukaguzi unaonyesha majina ya bidhaa zisizo Products")
     J("STATE.stockItems=STATE.stockItems.filter(i=>i.id!=='np1'); setPage('dashboard'); 0")
     # --- toleo chini
-    ok("Toleo v70" in (p.inner_text("#ee-ver") or ""), "toleo linaonekana chini: " + p.inner_text("#ee-ver"))
+    ok("Toleo v71" in (p.inner_text("#ee-ver") or ""), "toleo linaonekana chini: " + p.inner_text("#ee-ver"))
 
     # --- majina yanayofanana kwenye fomu ya mzigo
     J("setPage('mainstore'); startReceiveStock('dukani')"); p.wait_for_timeout(200)
@@ -153,9 +153,24 @@ with sync_playwright() as pw:
     # jina la Products linalotofautiana kidogo na la stock (lina stock) -> si 0
     J("STATE.products.push({id:'tw1',name:'Sprocket BM 150'}); zeroScope('both'); 0")
     ok("Sprocket BM 150" not in J("UI.zeroList.map(x=>x.name)") and "HAZIJAISHA" in p.content(), "jina linalofanana lenye stock halionekani kama 0 (linaonyeshwa kwenye onyo)")
+    # --- 🩺 ukaguzi kamili: mzigo upo, idadi haipo
+    J("""STATE.stockItems.push({id:'li1',name:'Clutch plate K',store:'dukani',category:'Normal goods'});
+       STATE.deliveries.push({id:'dl1',store:'dukani',supplier:'Kinglion',date:'2026-11-20',rows:[{name:'Clutch plate K',qty:7,price:5000,itemId:'li1',movementId:'mvLost'},{name:'Cable Q',qty:4,itemId:'li2',movementId:'mvLost2'}],total:35000,createdAt:Date.parse('2026-11-20')});
+       STATE.deliveries.push({id:'dl0',store:'godown',supplier:'Old',date:'2026-10-01',rows:[{name:'Old part',qty:3,itemId:'old1',movementId:'mvOld'}],createdAt:Date.parse('2026-10-01')});
+       invalidateStock(); setPage('mainstore'); UI.auditOpen=true; UI.audit=fullAudit(); rerender(); 0""")
+    a = J("({now: UI.audit.lostNow.map(x=>x.r.name), pre: UI.audit.lostPre.map(x=>x.r.name)})")
+    ok(sorted(a["now"]) == ["Cable Q", "Clutch plate K"] and a["pre"] == ["Old part"], "ukaguzi: mzigo usioingia umegunduliwa %s" % a)
+    ok("HAUKUINGIA stock" in p.content() and "bidhaa haipo kabisa" in p.content(), "ukaguzi unaonekana kwenye ukurasa")
+    J("auditSelectAll('lostNow', true)"); p.wait_for_timeout(200)
+    ok("Rejesha niliyochagua (2)" in p.content(), "kitufe cha kurejesha")
+    J("auditRestore()"); p.wait_for_timeout(600)
+    ok(J("qtyOf('li1')") == 7 and J("qtyOf('li2')") == 4 and J("STATE.stockItems.some(i=>i.id==='li2'&&i.name==='Cable Q')"), "imerejeshwa: Clutch 7, Cable 4 (bidhaa imerudishwa)")
+    ok(J("fullAudit().lostNow.length") == 0, "baada ya kurejesha: hakuna kilichopotea")
+    mv = cloud("stockMovements__0")["items"]
+    ok(any(m["id"] == "mvLost" and m["qty"] == 7 for m in mv), "cloud ina idadi iliyorejeshwa")
     # --- kujisasisha: toleo jipya + fomu wazi (rasimu) -> inareload na kurudisha fomu
     J("startReceiveStock('godown'); UI.stockForm.supplier='Rasimu Test'; rerender()")
-    NEWVER["v"] = "103"
+    NEWVER["v"] = "104"
     p.keyboard.press("Shift")                       # mtumiaji "anaandika" sasa hivi
     J("window.__notReloaded = 1; __eeUpdate.check(); 0"); p.wait_for_timeout(6000)
     ok(J("window.__notReloaded === 1") and "Toleo jipya" in p.inner_text("#ee-ver"), "toleo jipya limegunduliwa, lakini inasubiri (unaandika)")

@@ -30,7 +30,7 @@ if (CONFIG_IS_SET) {
   docRef = db.collection("wadai_na_wadaiwa").doc("data");
 }
 
-const APP_VERSION = "v70";
+const APP_VERSION = "v71";
 let STATE = { posSales: [], entries: [], products: [], stockItems: [], stockMovements: [], sales: [], deliveries: [], settings: { appPassword: null, reportsPassword: "eric1234" } };
 let STATE_LOADED = false;
 let AUTH_READY = false;
@@ -5312,6 +5312,7 @@ function renderMainStorePage(store) {
   const lowItems = items.filter((it) => isLowStock(it) && !isZeroStock(it));
   const zeroItems = items.filter((it) => isZeroStock(it));
   return `
+  ${renderAuditButton()}
   ${stockHealthPanel()}
   ${lowItems.length > 0 ? `
   <div class="reminder-bar">
@@ -6861,7 +6862,7 @@ function zeroVisible() {
   const q = (UI.zeroSearch || "").trim().toLowerCase(), f = (UI.zeroScope || "both") === "both" ? UI.zeroFilter || "all" : "all";
   return (UI.zeroList || []).filter((x) => (f === "all" || (f === "was" ? x.everStock : f === "never" ? !x.everStock : !x.inProducts)) && (!q || x.name.toLowerCase().includes(q)));
 }
-function zeroScope(sc) { UI.zeroScope = sc; UI.zeroFilter = "all"; UI.zeroSel = {}; UI.zeroLimit = 100; UI.zeroList = zeroStockList(sc); rerender(); }
+function zeroScope(sc) { UI.zeroScope = sc; UI.zeroFilter = "all"; UI.zeroSel = {}; UI.zeroLimit = 100; UI.zeroList = zeroStockList(sc); try { UI.zeroLost = new Set(fullAudit().lost.map((x) => simKey(x.r.name))); } catch (e) { UI.zeroLost = null; } rerender(); }
 function zeroToggle(id, on) { UI.zeroSel = UI.zeroSel || {}; if (on) UI.zeroSel[id] = true; else delete UI.zeroSel[id]; rerender(); }
 function zeroSelectVisible(on) { UI.zeroSel = UI.zeroSel || {}; zeroVisible().forEach((x) => { if (on) UI.zeroSel[x.id] = true; else delete UI.zeroSel[x.id]; }); rerender(); }
 // futa MAZIMA: Products + Dukani + Godown + picha. Mauzo ya zamani yanabaki kama yalivyo.
@@ -6978,7 +6979,7 @@ function renderZeroPanel() {
       <div style="max-height:420px;overflow:auto;border:1px solid var(--line);border-radius:8px">
         ${vis.slice(0, lim).map((x) => `<label style="display:flex;gap:8px;align-items:center;font-size:12.5px;padding:5px 8px;border-bottom:1px solid var(--line);cursor:pointer;${sel[x.id] ? "background:rgba(220,38,38,.10);text-decoration:line-through;" : ""}">
           <input type="checkbox" ${sel[x.id] ? "checked" : ""} onchange="zeroToggle(${esc(JSON.stringify(x.id))}, this.checked)">
-          <span style="flex:1">${esc(x.name)}${x.inProducts ? "" : ` <span style="font-size:10px;font-weight:700;color:#b45309">⚠️ haipo Products</span>`}</span>
+          <span style="flex:1">${esc(x.name)}${x.inProducts ? "" : ` <span style="font-size:10px;font-weight:700;color:#b45309">⚠️ haipo Products</span>`}${UI.zeroLost && UI.zeroLost.has(x.id) ? ` <span style="font-size:10px;font-weight:800;color:#fff;background:#dc2626;border-radius:6px;padding:1px 6px">📦 Mzigo upo, haukuingia stock — angalia 🩺 Ukaguzi kamili</span>` : ""}</span>
           <span style="font-size:10.5px;color:#8290a4;white-space:nowrap">${x.everStock ? [x.dIds.length ? `Dukani ${x.d}` : "", x.gIds.length ? `Godown ${x.g}` : ""].filter(Boolean).join(" · ") : "haijawahi kuwa stock"}</span>
         </label>`).join("") || `<p class="empty-note" style="margin:8px">Hakuna.</p>`}
       </div>
@@ -6986,6 +6987,131 @@ function renderZeroPanel() {
       ${nSel ? `<div style="position:sticky;bottom:44px;margin-top:10px;text-align:center"><button class="btn" style="background:#dc2626;color:#fff;font-weight:800;box-shadow:0 6px 20px rgba(0,0,0,.3)" onclick="deleteZeroSelected()">🗑️ Futa niliyochagua (${nSel})</button></div>` : ""}`}`}
   </div>`;
 }
+/* =====================================================================
+   🩺 UKAGUZI KAMILI — kila kitu kinachoonekana si sawa, hasa
+   "MZIGO ULIPOKELEWA LAKINI HAUONEKANI KWENYE STOCK".
+   Inalinganisha KILA mzigo uliowahi kupokelewa na stock iliyopo (Dukani + Godown).
+   ===================================================================== */
+function fullAudit() {
+  const items = new Map(STATE.stockItems.map((it) => [it.id, it]));
+  const moves = new Map(STATE.stockMovements.map((m) => [m.id, m]));
+  const byDelivery = new Set(STATE.stockMovements.filter((m) => m.deliveryId).map((m) => m.deliveryId + "|" + m.itemId));
+  const byQtyDate = new Set(STATE.stockMovements.filter((m) => m.type === "in").map((m) => m.itemId + "|" + Number(m.qty) + "|" + m.date));   // mizigo ya zamani isiyo na namba ya idadi
+  const lost = [], qtyDiff = [];
+  (STATE.deliveries || []).forEach((d) => {
+    (d.rows || []).forEach((r, ri) => {
+      if (!r.itemId || !r.name || !(Number(r.qty) > 0)) return;   // itemId tupu = ilifutwa makusudi
+      let mv = r.movementId ? moves.get(r.movementId) : null;
+      const hasMove = mv || (!r.movementId && (byDelivery.has(d.id + "|" + r.itemId) || byQtyDate.has(r.itemId + "|" + Number(r.qty) + "|" + d.date)));
+      const pre = !(d.createdAt >= STOCK_HEALTH_FROM) && !(String(d.date || "") >= "2026-10-16");
+      if (!hasMove) lost.push({ key: d.id + "#" + ri, d, r, ri, itemGone: !items.has(r.itemId), pre });
+      else if (!items.has(r.itemId)) lost.push({ key: d.id + "#" + ri, d, r, ri, itemGone: true, onlyItem: true, pre });
+      else if (mv && Number(mv.qty) !== Number(r.qty)) qtyDiff.push({ d, r, mv });
+    });
+  });
+  // idadi ambazo bidhaa yake haipo tena (zinazohesabika)
+  const orphan = {};
+  STATE.stockMovements.forEach((m) => { if (!items.has(m.itemId) && !lost.some((x) => x.r.itemId === m.itemId)) { const o = orphan[m.itemId] || (orphan[m.itemId] = { itemId: m.itemId, net: 0, n: 0 }); o.net += m.type === "in" ? Number(m.qty) || 0 : -(Number(m.qty) || 0); o.n++; } });
+  const orphans = Object.values(orphan).filter((o) => o.net !== 0).map((o) => {
+    let name = "", store = "";
+    STATE.deliveries.forEach((d) => (d.rows || []).forEach((r) => { if (r.itemId === o.itemId) { name = r.name; store = d.store; } }));
+    if (!name) { const s = STATE.sales.find((x) => x.itemId === o.itemId); if (s) { name = s.itemName; store = s.store; } }
+    return { ...o, name, store };
+  });
+  const negative = STATE.stockItems.filter((it) => qtyOf(it.id) < 0);
+  const noPrice = STATE.stockItems.filter((it) => qtyOf(it.id) > 0).filter((it) => { const p = productByName(it.name); return p && !(Number(p.price) > 0); });
+  const h = stockHealth();
+  const pending = (STATE.deliveries || []).filter((d) => isDeliveryPending(d.id));
+  let similar = 0; try { similar = allSimilarGroups().length; } catch (e) {}
+  return { lost, lostNow: lost.filter((x) => !x.pre), lostPre: lost.filter((x) => x.pre), qtyDiff, orphans, negative, noPrice, noProduct: h.noProduct, dups: h.dups, pending, similar };
+}
+function auditToggle(key, on) { UI.auditSel = UI.auditSel || {}; if (on) UI.auditSel[key] = true; else delete UI.auditSel[key]; rerender(); }
+function auditSelectAll(which, on) { const a = UI.audit; if (!a) return; UI.auditSel = UI.auditSel || {}; a[which].forEach((x) => { if (on) UI.auditSel[x.key] = true; else delete UI.auditSel[x.key]; }); rerender(); }
+// rejesha idadi (na bidhaa kama ilipotea) za mizigo iliyochaguliwa
+function auditRestore() {
+  const a = fullAudit(); const sel = UI.auditSel || {};
+  const go = a.lost.filter((x) => sel[x.key]);
+  if (!go.length) return eeToast("Chagua (✓) mzigo wa kurejesha kwanza.", true);
+  const qty = go.filter((x) => !x.onlyItem).reduce((s, x) => s + Number(x.r.qty), 0);
+  if (!confirm(`Rejesha kwenye stock?\n\n${go.slice(0, 15).map((x) => `• ${x.r.name}  +${x.onlyItem ? 0 : x.r.qty}  (${x.d.store === "godown" ? "Godown" : "Dukani"}, ${x.d.date}, ${x.d.supplier})`).join("\n")}${go.length > 15 ? `\n… na nyingine ${go.length - 15}` : ""}\n\nJumla idadi: +${qty}`)) return;
+  const have = new Set(STATE.stockItems.map((it) => it.id));
+  go.forEach((x) => {
+    const { d, r } = x;
+    if (!have.has(r.itemId)) {
+      // bidhaa ya jina hili ipo stoo hii kwa id nyingine? tumia hiyo
+      const same = STATE.stockItems.find((it) => (it.store || "dukani") === (d.store || "dukani") && simKey(it.name) === simKey(r.name));
+      if (same) { STATE.deliveries = STATE.deliveries.map((dd) => (dd.id === d.id ? { ...dd, rows: dd.rows.map((rr, i) => (i === x.ri ? { ...rr, itemId: same.id } : rr)) } : dd)); r.itemId = same.id; }
+      else { STATE.stockItems.push({ id: r.itemId, name: String(r.name).trim(), category: guessCategory(r.name), lowStockLimit: null, store: d.store || "dukani", buyPrice: r.price != null ? r.price : undefined }); have.add(r.itemId); }
+    }
+    if (x.onlyItem) return;
+    const mid = r.movementId || uid();
+    STATE.stockMovements.push({ id: mid, itemId: r.itemId, type: "in", qty: Number(r.qty), supplier: d.supplier, date: d.date, price: r.price != null ? r.price : null, deliveryId: d.id });
+    if (!r.movementId) STATE.deliveries = STATE.deliveries.map((dd) => (dd.id === d.id ? { ...dd, rows: dd.rows.map((rr, i) => (i === x.ri ? { ...rr, movementId: mid } : rr)) } : dd));
+  });
+  // kila bidhaa iwe na jina kwenye Products
+  STATE.stockItems.forEach((it) => { if (!productByName(it.name)) STATE.products.push({ id: uid(), name: it.name, price: 0 }); });
+  invalidateStock(); invalidateLookups();
+  saveAtomic(["stockItems", "stockMovements", "deliveries", "products"]);
+  UI.auditSel = {}; UI.audit = fullAudit();
+  eeToast(`✅ Imerejeshwa: mizigo ${go.length}, idadi +${qty}.`);
+  rerender();
+}
+function auditRestoreOrphan(itemId) {
+  const o = (fullAudit().orphans || []).find((x) => x.itemId === itemId);
+  if (!o || !o.name) return;
+  if (!confirm(`Rudisha bidhaa "${o.name}" (${o.store === "godown" ? "Godown" : "Dukani"}) yenye idadi ${o.net}?`)) return;
+  STATE.stockItems.push({ id: o.itemId, name: o.name, category: guessCategory(o.name), lowStockLimit: null, store: o.store || "dukani" });
+  if (!productByName(o.name)) STATE.products.push({ id: uid(), name: o.name, price: 0 });
+  invalidateStock(); invalidateLookups();
+  saveAtomic(["stockItems", "products"]);
+  UI.audit = fullAudit(); rerender();
+}
+function renderAuditButton() {
+  return `<div style="margin:0 0 10px"><button class="btn btn-sm" style="background:#0b1b30;color:#fff;font-weight:800" onclick="UI.auditOpen=!UI.auditOpen;UI.audit=UI.auditOpen?fullAudit():null;UI.auditSel={};rerender();">🩺 ${UI.auditOpen ? "Funga ukaguzi kamili" : "Ukaguzi kamili — onyesha kila kisicho sawa"}</button></div>
+  ${UI.auditOpen ? renderFullAudit() : ""}`;
+}
+function renderFullAudit() {
+  const a = UI.audit || (UI.audit = fullAudit());
+  const sel = UI.auditSel || {};
+  const st = (s) => (s === "godown" ? "🏭 Godown" : "🏪 Dukani");
+  const sec = (icon, title, n, body, color) => `<details ${n ? "open" : ""} style="border:1px solid ${n ? color || "#dc2626" : "var(--line)"};border-radius:8px;padding:6px 10px;margin-top:8px">
+    <summary style="cursor:pointer;font-weight:800;font-size:13px">${icon} ${title} — ${n ? `<span style="color:${color || "#dc2626"}">${n}</span>` : `<span style="color:#059669">✅ 0</span>`}</summary>${n ? `<div style="margin-top:6px;font-size:12px">${body}</div>` : ""}</details>`;
+  const lostRow = (x) => `<label style="display:flex;gap:8px;align-items:flex-start;padding:4px 2px;border-bottom:1px solid var(--line);cursor:pointer">
+      <input type="checkbox" ${sel[x.key] ? "checked" : ""} onchange="auditToggle(${esc(JSON.stringify(x.key))}, this.checked)">
+      <span style="flex:1"><b>${esc(x.r.name)}</b> ${x.onlyItem ? "" : `<b style="color:#059669">+${x.r.qty}</b>`} · ${st(x.d.store)}<br>
+      <span style="color:#8290a4;font-size:11px">🚚 ${esc(x.d.supplier || "")} · ${esc(x.d.date || "")} · sasa stock: ${x.itemGone ? "<b style='color:#dc2626'>bidhaa haipo kabisa</b>" : qtyOf(x.r.itemId)}${x.onlyItem ? " · idadi ipo, bidhaa tu ndiyo imepotea" : ""}</span></span></label>`;
+  const nSel = a.lost.filter((x) => sel[x.key]).length;
+  const lostBody = (list, which) => `<label style="display:flex;gap:6px;align-items:center;font-weight:700;padding:2px 0 6px;cursor:pointer"><input type="checkbox" ${list.length && list.every((x) => sel[x.key]) ? "checked" : ""} onchange="auditSelectAll('${which}', this.checked)"> Chagua zote (${list.length})</label>
+      <div style="max-height:360px;overflow:auto">${list.slice(0, 400).map(lostRow).join("")}</div>`;
+  return `<div class="panel" style="border:2px solid #0b1b30;margin-bottom:12px">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+      <h3 style="margin:0">🩺 Ukaguzi kamili (Dukani + Godown)</h3>
+      <button class="btn btn-sm btn-ghost" onclick="UI.audit=fullAudit();rerender();">🔄 Kagua upya</button>
+    </div>
+    ${sec("📦", "Mzigo ULIPOKELEWA lakini HAUKUINGIA stock (baada ya 15 Okt)", a.lostNow.length,
+      `<p style="margin:0 0 6px;color:#6b7280">Kumbukumbu ya mzigo ipo, lakini idadi yake haipo kwenye stock. Chagua ✓ kisha bonyeza <b>Rejesha</b>.</p>${lostBody(a.lostNow, "lostNow")}`)}
+    ${sec("🗓️", "Mizigo ya KABLA ya 15 Okt ambayo haipo stock", a.lostPre.length,
+      `<p style="margin:0 0 6px;color:#92400e">Stock yote ilifutwa makusudi tarehe 15 Okt 2026 ili kuanza upya. Rejesha hizi <b>tu kama</b> bidhaa hizo bado ziko dukani/godown kweli.</p>${lostBody(a.lostPre, "lostPre")}`, "#d97706")}
+    ${nSel ? `<div style="position:sticky;bottom:44px;margin-top:10px;text-align:center"><button class="btn" style="background:#059669;color:#fff;font-weight:800;box-shadow:0 6px 20px rgba(0,0,0,.3)" onclick="auditRestore()">♻️ Rejesha niliyochagua (${nSel})</button></div>` : ""}
+    ${sec("⏳", "Mizigo bado haijafika cloud (iko kwenye kifaa hiki tu)", a.pending.length,
+      a.pending.map((d) => `• ${esc(d.supplier)} · ${esc(d.date)} · ${st(d.store)}`).join("<br>") + `<br><span style="color:#6b7280">Acha app wazi ikiwa na mtandao mpaka zibadilike ✅.</span>`, "#d97706")}
+    ${sec("➖", "Bidhaa zenye stock CHINI ya 0 (hasi)", a.negative.length,
+      a.negative.map((it) => `• <b>${esc(it.name)}</b> · ${st(it.store)} · <b style="color:#dc2626">${qtyOf(it.id)}</b>`).join("<br>") + `<br><span style="color:#6b7280">Imeuzwa zaidi ya iliyoingia — mara nyingi mzigo wake haukuingia (angalia 📦 juu), au uliuza kwa jina lingine.</span>`)}
+    ${sec("🧩", "Idadi ambazo bidhaa yake imepotea", a.orphans.length,
+      a.orphans.map((o) => `• ${o.name ? `<b>${esc(o.name)}</b> · ${st(o.store)}` : "<i>jina halijulikani</i>"} · idadi ${o.net} ${o.name ? `<button class="btn btn-sm btn-ghost" style="padding:1px 8px" onclick="auditRestoreOrphan(${esc(JSON.stringify(o.itemId))})">♻️ Rudisha</button>` : ""}`).join("<br>"))}
+    ${sec("🏷️", "Bidhaa za stock HAZIPO kwenye Products (hazina bei)", a.noProduct.length,
+      a.noProduct.map((it) => `• ${esc(it.name)} · ${st(it.store)} · stock ${qtyOf(it.id)}`).join("<br>") + `<br><button class="btn btn-sm btn-primary" style="margin-top:6px" onclick="repairStock();UI.audit=fullAudit();">🛠️ Ziongeze Products</button>`, "#d97706")}
+    ${sec("💰", "Bidhaa zenye stock lakini BEI YA KUUZA ni 0", a.noPrice.length,
+      a.noPrice.map((it) => `• ${esc(it.name)} · ${st(it.store)} · stock ${qtyOf(it.id)}`).join("<br>") + `<br><button class="btn btn-sm btn-ghost" style="margin-top:6px" onclick="setPage('products')">➡️ Nenda Products uweke bei</button>`, "#d97706")}
+    ${sec("👯", "Bidhaa zilizojirudia stoo moja (stock imegawanyika)", a.dups.length,
+      a.dups.map((g) => `• ${esc(g[0].name)} · ${st(g[0].store)} · mara ${g.length}`).join("<br>") + `<br><button class="btn btn-sm btn-primary" style="margin-top:6px" onclick="repairStock();UI.audit=fullAudit();">🛠️ Ziunganishe</button>`, "#d97706")}
+    ${sec("🔎", "Makundi ya majina yanayofanana", a.similar,
+      `Mfano "sporket bm 150" na "Sporket BM150". <button class="btn btn-sm btn-ghost" onclick="setPage('products');UI.simGroups=allSimilarGroups();rerender();">➡️ Yaangalie Products</button>`, "#d97706")}
+    ${sec("✏️", "Idadi iliyobadilishwa baada ya mzigo (taarifa tu)", a.qtyDiff.length,
+      a.qtyDiff.slice(0, 100).map((x) => `• ${esc(x.r.name)} · mzigo ${x.r.qty} → stock ${x.mv.qty} · ${esc(x.d.date)}`).join("<br>") + `<br><span style="color:#6b7280">Hii ni kawaida kama ulirekebisha idadi kwa ✏️ Edit.</span>`, "#6b7280")}
+  </div>`;
+}
+
 /* =====================================================================
    📵 HAKUNA MTANDAO = HAKUNA KUHIFADHI
    Mtandao (au muunganiko na cloud) ukikatika, vitufe vya kuhifadhi havifanyi kazi mpaka
@@ -7032,7 +7158,7 @@ function offlineBlocked() {
   "removeLogo", "removePhoto", "renameProduct", "repairStock", "restoreEntry", "restoreProduct", "restorePurge", "restoreRepFolder",
   "restoreReportRow", "restoreSaleFile", "saveCategory", "saveEditedCharge", "saveEditedSale", "saveLimit", "saveMainExpense",
   "saveMovementEdit", "savePhotoTaker", "saveProductPrice", "seedAllProducts", "submitAddCharge", "submitDelivery",
-  "submitDispatchStock", "submitEntry", "submitSale", "trashProduct", "undoReportClear", "mergeSimilarNames", "simDeleteAll", "simDeleteGroup", "deleteZeroSelected",
+  "submitDispatchStock", "submitEntry", "submitSale", "trashProduct", "undoReportClear", "mergeSimilarNames", "simDeleteAll", "simDeleteGroup", "deleteZeroSelected", "auditRestore", "auditRestoreOrphan",
 ].forEach((n) => {
   const fn = window[n];
   if (typeof fn !== "function") return;
