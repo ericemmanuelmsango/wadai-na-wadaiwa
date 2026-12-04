@@ -30,7 +30,7 @@ if (CONFIG_IS_SET) {
   docRef = db.collection("wadai_na_wadaiwa").doc("data");
 }
 
-const APP_VERSION = "v67";
+const APP_VERSION = "v68";
 let STATE = { posSales: [], entries: [], products: [], stockItems: [], stockMovements: [], sales: [], deliveries: [], settings: { appPassword: null, reportsPassword: "eric1234" } };
 let STATE_LOADED = false;
 let AUTH_READY = false;
@@ -6877,6 +6877,46 @@ function deleteZeroSelected() {
   eeToast(`✅ Bidhaa ${go.length} zimefutwa.${skipped ? ` (${skipped} hazikufutwa — zina stock sasa)` : ""}`);
   rerender();
 }
+function zeroPrintData() {
+  const vis = zeroVisible(), f = UI.zeroFilter || "all";
+  const title = { all: "Zote", was: "Zilikuwa na stock, sasa 0", never: "Hazijawahi kuingia stock" }[f] + (UI.zeroSearch ? " · Utafutaji: " + UI.zeroSearch : "");
+  const price = (x) => { const p = productByName(x.name); return p && Number(p.price) ? Math.round(Number(p.price)).toLocaleString("en-US") : "-"; };
+  return { vis, title, rows: vis.map((x, i) => [i + 1, x.name, x.everStock ? x.d : "-", x.everStock ? x.g : "-", x.everStock ? "Imeisha" : "Haijawahi", price(x), ""]) };
+}
+const ZERO_HEAD = ["#", "Bidhaa", "Dukani", "Godown", "Hali", "Bei ya kuuza", "Agiza (idadi)"];
+function printZeroList() {
+  const { vis, title, rows } = zeroPrintData();
+  if (!vis.length) return eeToast("Hakuna bidhaa za kuprint.", true);
+  let el = document.getElementById("ee-print-sheet");
+  if (!el) {
+    el = document.createElement("div"); el.id = "ee-print-sheet"; document.body.appendChild(el);
+    const st = document.createElement("style");
+    st.textContent = "#ee-print-sheet{display:none}@media print{body>*:not(#ee-print-sheet){display:none!important}#ee-print-sheet{display:block!important;color:#000;font:11pt system-ui,Arial,sans-serif}#ee-print-sheet table{width:100%;border-collapse:collapse}#ee-print-sheet th,#ee-print-sheet td{border:1px solid #555;padding:4px 6px;text-align:left}#ee-print-sheet th{background:#e5e7eb}#ee-print-sheet tr{page-break-inside:avoid}}";
+    document.head.appendChild(st);
+  }
+  el.innerHTML = `<h2 style="text-align:center;margin:0">E.E.MSANGO COMPANY LIMITED</h2>
+    <h3 style="text-align:center;margin:4px 0">BIDHAA ZENYE STOCK 0 — ${esc(title)}</h3>
+    <div style="text-align:center;font-size:10pt;margin-bottom:8px">Tarehe: ${todayStr()} · Bidhaa ${vis.length}</div>
+    <table><thead><tr>${ZERO_HEAD.map((h) => `<th>${h}</th>`).join("")}</tr></thead>
+    <tbody>${rows.map((r) => `<tr>${r.map((c, i) => `<td${i === 6 ? ' style="width:90px"' : ""}>${esc(String(c))}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+  const done = () => { el.innerHTML = ""; window.removeEventListener("afterprint", done); };
+  window.addEventListener("afterprint", done);
+  window.print();
+}
+async function pdfZeroList() {
+  const { vis, title, rows } = zeroPrintData();
+  if (!vis.length) return eeToast("Hakuna bidhaa za kuweka kwenye PDF.", true);
+  try {
+    await loadScriptOnce("https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js");
+    await loadScriptOnce("https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js");
+  } catch (e) { return eeToast("Imeshindikana kupakua PDF — angalia internet kisha jaribu tena.", true); }
+  const doc = new window.jspdf.jsPDF({ unit: "mm", format: "a4" });
+  doc.setFontSize(15); doc.setFont(undefined, "bold"); doc.text("E.E.MSANGO COMPANY LIMITED", 105, 16, { align: "center" });
+  doc.setFontSize(12); doc.text("BIDHAA ZENYE STOCK 0 — " + title, 105, 24, { align: "center" }); doc.setFont(undefined, "normal");
+  doc.setFontSize(9.5); doc.text("Tarehe: " + todayStr() + "  ·  Bidhaa " + vis.length, 105, 30, { align: "center" });
+  doc.autoTable({ head: [ZERO_HEAD], body: rows.map((r) => r.map(String)), startY: 35, styles: { fontSize: 8.5 }, headStyles: { fillColor: [11, 27, 48] }, columnStyles: { 6: { cellWidth: 25 } } });
+  doc.save("stock-0-" + (UI.zeroFilter || "all") + "-" + todayStr() + ".pdf");
+}
 function renderZeroPanel() {
   const list = UI.zeroList;
   const sel = UI.zeroSel || {};
@@ -6896,6 +6936,7 @@ function renderZeroPanel() {
     : !list.length ? `<p class="settings-msg ok">✅ Hakuna bidhaa yenye stock 0.</p>`
     : `<div style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 0">${tab("all", "Zote")}${tab("was", "Zilikuwa na stock, sasa 0")}${tab("never", "Hazijawahi kuingia stock")}</div>
       <input id="zero-search-input" type="search" autocomplete="off" class="field field-sm" placeholder="🔍 Tafuta jina…" value="${esc(UI.zeroSearch || "")}" oninput="UI.zeroSearch=this.value;UI.zeroLimit=100;softRerender(250)" style="width:100%;margin-bottom:6px">
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px"><button class="btn btn-sm btn-ghost" onclick="printZeroList()">🖨️ Print (${vis.length})</button><button class="btn btn-sm btn-ghost" onclick="pdfZeroList()">📄 PDF</button></div>
       <label style="display:flex;gap:6px;align-items:center;font-size:12.5px;font-weight:700;padding:4px 6px;cursor:pointer"><input type="checkbox" ${allVisOn ? "checked" : ""} onchange="zeroSelectVisible(this.checked)"> Chagua zote zinazoonekana (${vis.length})</label>
       <div style="max-height:420px;overflow:auto;border:1px solid var(--line);border-radius:8px">
         ${vis.slice(0, lim).map((x) => `<label style="display:flex;gap:8px;align-items:center;font-size:12.5px;padding:5px 8px;border-bottom:1px solid var(--line);cursor:pointer;${sel[x.id] ? "background:rgba(220,38,38,.10);text-decoration:line-through;" : ""}">
