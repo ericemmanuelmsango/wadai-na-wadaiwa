@@ -30,7 +30,7 @@ if (CONFIG_IS_SET) {
   docRef = db.collection("wadai_na_wadaiwa").doc("data");
 }
 
-const APP_VERSION = "v73";
+const APP_VERSION = "v74";
 let STATE = { posSales: [], entries: [], products: [], stockItems: [], stockMovements: [], sales: [], deliveries: [], settings: { appPassword: null, reportsPassword: "eric1234" } };
 let STATE_LOADED = false;
 let AUTH_READY = false;
@@ -1006,6 +1006,7 @@ function renderShell() {
     ${UI.customerReceipt ? renderCustomerReceiptModal() : ""}
     ${UI.grnId ? renderGrnModal() : ""}
     ${UI.deleteDeliveryId ? renderDeleteDeliveryModal() : ""}
+    ${UI.historyItemId ? renderItemHistoryModal() : ""}
   </div>`;
 }
 
@@ -5453,7 +5454,7 @@ function rcvRows() {
     if (f.to && m.date > f.to) continue;
     if (q && !it.name.toLowerCase().includes(q) && !String(m.supplier || "").toLowerCase().includes(q)) continue;
     const price = m.price != null && m.price !== "" ? Number(m.price) : null;
-    rows.push({ id: m.id, date: m.date, name: it.name, store, supplier: isTransfer ? (/^dukani/i.test(m.supplier) ? "Kutoka Dukani" : "Kutoka Godown") : (m.supplier || "—"), qty: Number(m.qty) || 0, price, total: price != null ? price * (Number(m.qty) || 0) : null });
+    rows.push({ id: m.id, itemId: it.id, date: m.date, name: it.name, store, supplier: isTransfer ? (/^dukani/i.test(m.supplier) ? "Kutoka Dukani" : "Kutoka Godown") : (m.supplier || "—"), qty: Number(m.qty) || 0, price, total: price != null ? price * (Number(m.qty) || 0) : null });
   }
   return rows.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : a.name.localeCompare(b.name)));
 }
@@ -5574,7 +5575,7 @@ function rcvDayTables(rows, f) {
       <div class="rcv-day ${open ? "" : "rcv-closed"}" style="${open ? "" : "display:none"}">
         <div class="print-day-label" style="font-weight:700;font-size:12.5px;padding:6px 10px">${d}</div>
         <table class="recent-table"><thead><tr><th class="no-print" style="width:28px"><input type="checkbox" title="Chagua siku nzima" ${list.every((r) => f.sel[r.id]) ? "checked" : ""} onchange="rcvSelectDay('${d}',this.checked)"></th><th>Bidhaa</th>${both ? "<th>Stoo</th>" : ""}<th>Supplier</th><th style="text-align:right">Idadi</th><th style="text-align:right">Bei</th><th style="text-align:right">Jumla</th><th class="no-print"></th></tr></thead><tbody>
-        ${list.map((r) => UI.editingMovementId === r.id ? rcvEditRow(r, both ? 8 : 7) : `<tr><td class="no-print"><input type="checkbox" ${f.sel[r.id] ? "checked" : ""} onchange="rcvToggle('${r.id}',this.checked)"></td><td>${esc(r.name)}</td>${both ? `<td>${RCV_STORE[r.store]}</td>` : ""}<td>${esc(r.supplier)}</td><td style="text-align:right">${rcvNum(r.qty)}</td><td style="text-align:right">${r.price != null ? fmt(r.price) : "—"}</td><td style="text-align:right">${r.total != null ? fmt(r.total) : "—"}</td><td class="no-print" style="white-space:nowrap"><button class="icon-btn" style="color:#1677ff" title="Rekebisha" onclick="UI.editingMovementId='${r.id}';rerender();">✏️</button><button class="icon-btn" title="Futa kumbukumbu" onclick="deleteMovement('${r.id}')">🗑️</button></td></tr>`).join("")}
+        ${list.map((r) => UI.editingMovementId === r.id ? rcvEditRow(r, both ? 8 : 7) : `<tr><td class="no-print"><input type="checkbox" ${f.sel[r.id] ? "checked" : ""} onchange="rcvToggle('${r.id}',this.checked)"></td><td>${esc(r.name)} <button class="icon-btn no-print" title="Historia ya bidhaa" style="font-size:12px" onclick="openItemHistory('${r.itemId}')">📜</button></td>${both ? `<td>${RCV_STORE[r.store]}</td>` : ""}<td>${esc(r.supplier)}</td><td style="text-align:right">${rcvNum(r.qty)}</td><td style="text-align:right">${r.price != null ? fmt(r.price) : "—"}</td><td style="text-align:right">${r.total != null ? fmt(r.total) : "—"}</td><td class="no-print" style="white-space:nowrap"><button class="icon-btn" style="color:#1677ff" title="Rekebisha" onclick="UI.editingMovementId='${r.id}';rerender();">✏️</button><button class="icon-btn" title="Futa kumbukumbu" onclick="deleteMovement('${r.id}')">🗑️</button></td></tr>`).join("")}
         </tbody></table>
       </div>
     </div>`;
@@ -5727,7 +5728,7 @@ function renderStockByCategory(store) {
                   <span class="badge pending">${esc(it.category)}</span> <button class="icon-btn" style="color:#1677ff" onclick="UI.editingCategoryId='${it.id}';rerender();">✏️</button>
                 `}
               </div>
-              <div class="tc-qty" style="${isZeroStock(it) ? "color:#dc2636" : isLowStock(it) ? "color:#b8862f" : ""}">${qtyOf(it.id)} <small>in stock</small>
+              <div class="tc-qty" style="${isZeroStock(it) ? "color:#dc2636" : isLowStock(it) ? "color:#b8862f" : ""}">${qtyOf(it.id)} <small>in stock</small> <button class="icon-btn" title="Historia — stock imetoka wapi" style="font-size:13px" onclick="openItemHistory('${it.id}')">📜</button>
                 ${isZeroStock(it) ? `<span class="badge" style="background:#ffe0e3;color:#dc2636">Zero</span>` : isLowStock(it) ? `<span class="badge pending">Low</span>` : `<span class="badge paid">OK</span>`}</div>
               <div class="tc-sub">Buying: ${buyPriceOf(it) != null ? fmt(buyPriceOf(it)) : "—"}</div>
               <div class="tc-sub">Low limit:
@@ -5838,6 +5839,17 @@ function saveMovementEdit(id) {
     updated.price = priceVal2 ? Number(priceVal2) : null;
   }
   STATE.stockMovements = STATE.stockMovements.map((x) => (x.id === id ? updated : x));
+  // rekodi ya mzigo (Mizigo ya Suppliers) nayo ibadilike — idadi na bei zifanane kila mahali
+  if (m.type === "in") {
+    let touched = false;
+    STATE.deliveries = (STATE.deliveries || []).map((d) => {
+      if (!(d.rows || []).some((r) => r.movementId === id)) return d;
+      touched = true;
+      const rows = d.rows.map((r) => (r.movementId === id ? { ...r, qty, price: updated.price != null ? updated.price : r.price } : r));
+      return { ...d, rows, total: rows.reduce((a, r) => a + (Number(r.price) || 0) * (Number(r.qty) || 0), 0) };
+    });
+    if (touched) saveDeliveries();
+  }
   if (m.type === "in" && updated.price != null && !/^(Godown|Dukani) Transfer$/.test(updated.supplier || "")) {
     const item = itemById(m.itemId);
     if (item) { setBuyPriceEverywhere(item.name, updated.price); saveStockItems(); saveProducts(); }
@@ -5845,6 +5857,59 @@ function saveMovementEdit(id) {
   saveStockMovements();
   UI.editingMovementId = null;
   rerender();
+}
+/* ---------- 📜 HISTORIA YA BIDHAA — stock iliyopo imetoka wapi ----------
+   Stock = vyote vilivyopokelewa − vilivyouzwa − vilivyotolewa (± marekebisho).
+   Inaonyesha kila tukio kwa mpangilio wa tarehe na salio baada ya kila moja. */
+function openItemHistory(id) { UI.historyItemId = id; rerender(); }
+function itemHistoryEvents(itemId) {
+  const ev = [];
+  STATE.stockMovements.forEach((m) => {
+    if (m.itemId !== itemId) return;
+    const q = Number(m.qty) || 0;
+    let kind, who;
+    if (m.type === "in") {
+      const tr = /^(godown|dukani) transfer$/i.test(m.supplier || "");
+      kind = m.hidden && /reset/i.test(m.note || "") ? "adj" : tr ? "in" : "in";
+      who = tr ? (/^dukani/i.test(m.supplier) ? "Kutoka Dukani" : "Kutoka Godown") : (m.supplier || "Mzigo");
+    } else {
+      kind = m.destination === "Sale" ? "sale" : /reset/i.test(m.note || "") ? "adj" : "out";
+      if (kind === "sale") { const sl = (STATE.sales || []).find((x) => x.movementId === m.id); who = "Mauzo" + (sl && sl.customer ? " · " + sl.customer : ""); }
+      else who = kind === "adj" ? "Marekebisho (reset)" : "Imetolewa" + (m.destination ? " · " + m.destination : "");
+    }
+    ev.push({ date: m.date || "", ts: m.createdAt || 0, kind, who, delta: m.type === "in" ? q : -q, hidden: !!m.hidden, mid: m.id });
+  });
+  (STATE.posSales || []).forEach((s) => (s.items || []).forEach((i) => {
+    if (i.itemId !== itemId) return;
+    ev.push({ date: s.date || "", ts: s.createdAt || 0, kind: "sale", who: "POS " + (s.no || "") + (s.customer ? " · " + s.customer : "") + (s.deleted ? " (imefutwa — stock haikurudi)" : ""), delta: -(Number(i.qty) || 0) });
+  }));
+  ev.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : (a.kind === "in" ? -1 : 0) - (b.kind === "in" ? -1 : 0) || a.ts - b.ts));
+  let bal = 0; ev.forEach((e) => { bal += e.delta; e.bal = bal; });
+  return ev;
+}
+function renderItemHistoryModal() {
+  const it = itemById(UI.historyItemId);
+  const close = `<button class="btn btn-ghost" style="width:100%;margin-top:10px" onclick="UI.historyItemId=null;rerender();">Funga</button>`;
+  if (!it) return `<div class="modal-overlay"><div class="modal-stack" style="max-width:420px"><div class="panel" style="margin:0"><p>Bidhaa haipatikani.</p>${close}</div></div></div>`;
+  const ev = itemHistoryEvents(it.id);
+  const sum = (k) => ev.filter((e) => e.kind === k).reduce((a, e) => a + e.delta, 0);
+  const rin = sum("in"), sold = -sum("sale"), out = -sum("out"), adj = sum("adj"), now = qtyOf(it.id);
+  const col = { in: "#0f9d58", sale: "#dc2636", out: "#b8862f", adj: "#6b7280" };
+  const lbl = { in: "📥 Imepokelewa", sale: "🛒 Imeuzwa", out: "📤 Imetolewa", adj: "⚙️ Marekebisho" };
+  const box = (t, v, c) => `<div style="flex:1;min-width:90px;background:#f6f8fb;border-radius:10px;padding:8px;text-align:center"><div style="font-size:11px;color:#6b7280">${t}</div><div style="font-size:18px;font-weight:800;color:${c}">${v}</div></div>`;
+  return `<div class="modal-overlay"><div class="modal-stack" style="max-width:620px"><div class="panel" style="margin:0;max-height:85vh;overflow:auto">
+    <h3 style="margin:0 0 2px">📜 ${esc(it.name)}</h3>
+    <div style="font-size:12px;color:#6b7280;margin-bottom:10px">${(it.store || "dukani") === "godown" ? "🏭 Godown" : "🏪 Dukani"} · historia kamili ya stock</div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">
+      ${box("Imepokelewa", "+" + rin, col.in)}${box("Imeuzwa", "−" + sold, col.sale)}${box("Imetolewa", "−" + out, col.out)}${adj ? box("Marekebisho", (adj > 0 ? "+" : "") + adj, col.adj) : ""}${box("Iliyopo sasa", now, "#0b1b30")}
+    </div>
+    <div style="font-size:12.5px;background:#eef6ff;border-radius:8px;padding:8px;margin-bottom:10px"><b>Hesabu:</b> ${rin} − ${sold} − ${out}${adj ? (adj > 0 ? " + " : " − ") + Math.abs(adj) : ""} = <b>${rin - sold - out + adj}</b>${rin - sold - out + adj !== now ? ` <span style="color:#dc2636">(tofauti na ${now} — niambie)</span>` : " ✅"}</div>
+    ${ev.length ? `<table class="recent-table"><thead><tr><th>Tarehe</th><th>Tukio</th><th style="text-align:right">Idadi</th><th style="text-align:right">Salio</th></tr></thead><tbody>
+      ${ev.map((e) => `<tr><td style="white-space:nowrap">${esc(e.date)}</td><td><span style="color:${col[e.kind]};font-weight:700">${lbl[e.kind]}</span> <span style="color:#6b7280;font-size:12px">${esc(e.who || "")}${e.hidden && e.kind !== "adj" ? " · rekodi imefichwa kwenye orodha" : ""}</span></td><td style="text-align:right;color:${e.delta < 0 ? "#dc2636" : "#0f9d58"};font-weight:700">${e.delta > 0 ? "+" : ""}${e.delta}</td><td style="text-align:right;font-weight:700${e.bal < 0 ? ";color:#dc2636" : ""}">${e.bal}</td></tr>`).join("")}
+    </tbody></table>
+    <p style="font-size:11.5px;color:#6b7280;margin:6px 0 0">Salio jekundu (chini ya 0) = kiliuzwa kabla mzigo wake haujaingizwa, au mzigo uliingizwa pungufu.</p>` : `<p class="empty-note">Hakuna kumbukumbu za bidhaa hii.</p>`}
+    ${close}
+  </div></div></div>`;
 }
 function deleteMovement(id) {
   if (!confirm("Delete this record from the list?\n\nStock will NOT change — it stays exactly as it is now. (To correct a wrong quantity, use ✏️ Edit instead.)")) return;
