@@ -30,7 +30,7 @@ if (CONFIG_IS_SET) {
   docRef = db.collection("wadai_na_wadaiwa").doc("data");
 }
 
-const APP_VERSION = "v74";
+const APP_VERSION = "v75";
 let STATE = { posSales: [], entries: [], products: [], stockItems: [], stockMovements: [], sales: [], deliveries: [], settings: { appPassword: null, reportsPassword: "eric1234" } };
 let STATE_LOADED = false;
 let AUTH_READY = false;
@@ -3446,8 +3446,13 @@ function saleStockItem(f, name) {
 function saleRowHint(f, r) {
   if (!r.itemName.trim()) return "";
   const stockItem = saleStockItem(f, r.itemName);
-  if (!stockItem) return `<span style="color:#dc2636">⚠️ Not found in ${f.store === "godown" ? "Godown" : "Dukani"} stock</span>`;
+  if (!stockItem) {
+    const other = f.store === "godown" ? "dukani" : "godown";
+    const o = saleStockItem({ store: other }, r.itemName);
+    return `<span style="color:#dc2636">⚠️ Haipo ${f.store === "godown" ? "Godown" : "Dukani"}${o ? ` — iko ${other === "godown" ? "Godown" : "Dukani"} (${qtyOf(o.id)}). Hamisha kwanza au badilisha stoo juu.` : " — haijaingizwa kwenye stock bado."}</span>`;
+  }
   const available = qtyOf(stockItem.id);
+  if (available <= 0) return `<span style="color:#dc2636">⚠️ ${available} in stock</span> <button type="button" class="icon-btn" style="font-size:12px" onclick="openItemHistory('${stockItem.id}')">📜 kwa nini?</button>`;
   const buyP = buyPriceOf(stockItem);
   const txt = `${available} in stock`;
   if (buyP == null) return txt + " · no buying price on record (set it in Products or when receiving)";
@@ -3514,11 +3519,11 @@ function salePickTiles(f) {
   const shown = list.slice(0, 400);
   return shown.length ? shown.map((i) => {
     const n = inSale[i.name.toLowerCase()] || 0;
-    return `<button type="button" class="pick-tile${i.qty <= 0 ? " out" : ""}${n ? " on" : ""}" onclick="pickSaleItem('${i.id}')" ${i.qty <= 0 ? "disabled" : ""}>
+    return `<button type="button" class="pick-tile${i.qty <= 0 ? " out" : ""}${n ? " on" : ""}" onclick="${i.qty <= 0 ? `openItemHistory('${i.id}')` : `pickSaleItem('${i.id}')`}" title="${i.qty <= 0 ? "Bonyeza uone kwa nini ni 0" : ""}">
       ${n ? `<span class="pk-n">🛒 ${n}</span>` : ""}
       ${photoOf(i.name) ? `<span class="pk-ph"><img src="${photoSrc(i.name)}" alt="" loading="lazy"></span>` : ""}<span class="pk-name">${esc(i.name)}</span><span class="pk-cat">${esc(i.cat)}</span>
       <span class="pk-price">${i.price ? fmt(i.price) : "No price"}</span>
-      <span class="pk-qty${i.qty > 0 && i.qty <= i.low ? " low" : ""}">${i.qty <= 0 ? "Out of stock" : (i.qty <= i.low ? "⚠️ " : "") + i.qty + " in stock"}</span></button>`;
+      <span class="pk-qty${i.qty > 0 && i.qty <= i.low ? " low" : ""}">${i.qty < 0 ? "⚠️ " + i.qty + " · 📜 kwa nini?" : i.qty === 0 ? "0 · 📜 kwa nini?" : (i.qty <= i.low ? "⚠️ " : "") + i.qty + " in stock"}</span></button>`;
   }).join("") + (list.length > shown.length ? `<div class="pick-more">Showing ${shown.length} of ${list.length} — type to search</div>` : "")
     : `<div class="pick-more">No item found</div>`;
 }
