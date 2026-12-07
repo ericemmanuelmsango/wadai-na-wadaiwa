@@ -30,7 +30,7 @@ if (CONFIG_IS_SET) {
   docRef = db.collection("wadai_na_wadaiwa").doc("data");
 }
 
-const APP_VERSION = "v72";
+const APP_VERSION = "v73";
 let STATE = { posSales: [], entries: [], products: [], stockItems: [], stockMovements: [], sales: [], deliveries: [], settings: { appPassword: null, reportsPassword: "eric1234" } };
 let STATE_LOADED = false;
 let AUTH_READY = false;
@@ -320,6 +320,27 @@ function oneTimeGodownZero() {
     .then(() => { STATE.settings.godownZeroId = GODOWN_ZERO_ID; saveSettings(); oneTimeGodownZero.busy = false; rerender(); })
     .catch((e) => { oneTimeGodownZero.busy = false; onSaveError(e); });
 }
+/* ---------- ONE-TIME: futa Godown MAZIMA (ombi la Eric, 2026-12-07, v73) ----------
+   Bidhaa zote za Godown na idadi zake zinaondoka Godown kabisa — Godown inabaki tupu.
+   Products, Dukani, mauzo, madeni HAVIGUSWI. Mizigo ya zamani ya Godown inawekwa archived na
+   itemId yake inaondolewa (= "ilifutwa makusudi"), ili ukaguzi usijaribu kuirudisha.
+   Mzigo mpya utakaopokelewa Godown baadaye unafanya kazi kama kawaida. */
+const GODOWN_WIPE_ID = "2026-12-07-godown-wipe";
+function oneTimeGodownWipe() {
+  if (!STATE.settings || STATE.settings.godownWipeId === GODOWN_WIPE_ID || oneTimeGodownWipe.busy) return;
+  if (Date.now() > Date.parse("2026-12-15")) return;          // usalama: wiki hii tu
+  oneTimeGodownWipe.busy = true;
+  const gIds = new Set(storeItems("godown").map((it) => it.id));
+  STATE.stockItems = STATE.stockItems.filter((it) => !gIds.has(it.id));
+  STATE.stockMovements = STATE.stockMovements.filter((m) => !gIds.has(m.itemId));
+  STATE.deliveries = (STATE.deliveries || []).map((d) => ((d.store || "dukani") === "godown" || (d.rows || []).some((r) => gIds.has(r.itemId)))
+    ? { ...d, archived: true, archivedDate: d.archivedDate || todayStr(), rows: (d.rows || []).map((r) => (gIds.has(r.itemId) || (d.store || "dukani") === "godown" ? { ...r, itemId: "", movementId: "" } : r)) }
+    : d);
+  invalidateStock(); invalidateLookups();
+  Promise.resolve(saveAtomic(["stockItems", "stockMovements", "deliveries"]))
+    .then(() => { STATE.settings.godownWipeId = GODOWN_WIPE_ID; STATE.settings.godownZeroId = GODOWN_ZERO_ID; saveSettings(); oneTimeGodownWipe.busy = false; rerender(); })
+    .catch((e) => { oneTimeGodownWipe.busy = false; onSaveError(e); });
+}
 /* ---------- ONE-TIME: load the new price list (owner's request, 2026-10-15) ----------
    Runs once after the old list was cleared; names already present are skipped. */
 const PRODUCT_IMPORT_ID = "2026-10-15-shem";
@@ -425,7 +446,7 @@ function startSplitListener() {
       SPLIT_FIELDS.filter((f) => LEGACY_FIELDS[f]).forEach((f) => saveField(f));
       oneTimeProductReset();
       oneTimeStockReset();
-      oneTimeGodownZero();
+      oneTimeGodownWipe();
       oneTimeProductImport();
       oneTimePurgeOldRemoved();
     }
@@ -5338,8 +5359,8 @@ function renderMainStorePage(store) {
   const lowItems = items.filter((it) => isLowStock(it) && !isZeroStock(it));
   const zeroItems = items.filter((it) => isZeroStock(it));
   return `
-  ${renderAuditButton()}
-  ${stockHealthPanel()}
+  ${store === "godown" ? "" : renderAuditButton()}
+  ${store === "godown" ? "" : stockHealthPanel()}
   ${lowItems.length > 0 ? `
   <div class="reminder-bar">
     <div class="reminder-title">⚠️ Low Stock — ${label}</div>
