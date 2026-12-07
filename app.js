@@ -30,7 +30,7 @@ if (CONFIG_IS_SET) {
   docRef = db.collection("wadai_na_wadaiwa").doc("data");
 }
 
-const APP_VERSION = "v71";
+const APP_VERSION = "v72";
 let STATE = { posSales: [], entries: [], products: [], stockItems: [], stockMovements: [], sales: [], deliveries: [], settings: { appPassword: null, reportsPassword: "eric1234" } };
 let STATE_LOADED = false;
 let AUTH_READY = false;
@@ -295,6 +295,31 @@ function oneTimeStockReset() {
   });
   batch.commit().then(() => { STATE.settings.stockResetId = STOCK_RESET_ID; saveSettings(); oneTimeStockReset.busy = false; onSaveSuccess(); }).catch((e) => { oneTimeStockReset.busy = false; onSaveError(e); });
 }
+/* ---------- ONE-TIME: Godown yote iwe 0 (ombi la Eric, 2026-12-07) ----------
+   Kila bidhaa ya Godown yenye idadi isiyo 0 inapata rekodi ya marekebisho iliyofichwa (hidden),
+   hivyo stock inakuwa 0. Bidhaa zinabaki Products na kwenye orodha ya Godown (zenye 0).
+   Dukani, mauzo, madeni na historia ya mzigo uliopokelewa HAVIGUSWI.
+   id za rekodi ni "g0reset_<itemId>" → hata vifaa viwili vikiendesha kwa wakati mmoja, hakuna kurudia. */
+const GODOWN_ZERO_ID = "2026-12-07-godown0";
+function oneTimeGodownZero() {
+  if (!STATE.settings || STATE.settings.godownZeroId === GODOWN_ZERO_ID || oneTimeGodownZero.busy) return;
+  if (Date.now() > Date.parse("2026-12-15")) return;          // usalama: wiki hii tu
+  oneTimeGodownZero.busy = true;
+  const done = new Set(STATE.stockMovements.map((m) => m.id));
+  const date = todayStr(); let n = 0;
+  storeItems("godown").forEach((it) => {
+    const id = "g0reset_" + it.id;
+    if (done.has(id)) return;
+    const q = qtyOf(it.id);
+    if (!q) return;
+    STATE.stockMovements.push({ id, itemId: it.id, type: q > 0 ? "out" : "in", qty: Math.abs(q), date, hidden: true, note: "Godown reset → 0 (2026-12-07)" });
+    n++;
+  });
+  invalidateStock();
+  Promise.resolve(n ? saveAtomic(["stockMovements"]) : null)
+    .then(() => { STATE.settings.godownZeroId = GODOWN_ZERO_ID; saveSettings(); oneTimeGodownZero.busy = false; rerender(); })
+    .catch((e) => { oneTimeGodownZero.busy = false; onSaveError(e); });
+}
 /* ---------- ONE-TIME: load the new price list (owner's request, 2026-10-15) ----------
    Runs once after the old list was cleared; names already present are skipped. */
 const PRODUCT_IMPORT_ID = "2026-10-15-shem";
@@ -400,6 +425,7 @@ function startSplitListener() {
       SPLIT_FIELDS.filter((f) => LEGACY_FIELDS[f]).forEach((f) => saveField(f));
       oneTimeProductReset();
       oneTimeStockReset();
+      oneTimeGodownZero();
       oneTimeProductImport();
       oneTimePurgeOldRemoved();
     }
