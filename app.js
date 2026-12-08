@@ -30,7 +30,7 @@ if (CONFIG_IS_SET) {
   docRef = db.collection("wadai_na_wadaiwa").doc("data");
 }
 
-const APP_VERSION = "v79";
+const APP_VERSION = "v80";
 let STATE = { posSales: [], entries: [], products: [], stockItems: [], stockMovements: [], sales: [], deliveries: [], settings: { appPassword: null, reportsPassword: "eric1234" } };
 let STATE_LOADED = false;
 let AUTH_READY = false;
@@ -3827,7 +3827,7 @@ function fmtTime(t) { const d = new Date(t); return String(d.getHours()).padStar
 function restoredSalesList() { return (STATE.sales || []).filter((s) => s.restored && (s.store || "dukani") === (UI.salesStore || "dukani")).sort((a, b) => (b.soldAt || b.createdAt || 0) - (a.soldAt || a.createdAt || 0)); }
 function restoredSalesPanel() {
   const R = restoredSalesList();
-  if (!R.length) return "";
+  if (!R.length) return `<div class="no-print" style="margin-top:10px;font-size:12px;background:#ecfdf5;border:1px solid #10b981;color:#065f46;border-radius:8px;padding:6px 10px">♻️ Ukaguzi wa mauzo (${APP_VERSION}): <b>hakuna mauzo yaliyopotea</b> ${UI.salesStore === "godown" ? "Godown" : "Dukani"} kwa siku 30 zilizopita — kila stock iliyopungua kwa mauzo ina rekodi yake. Yakipatikana, yatarudishwa yenyewe na kuonekana hapa.</div>`;
   const open = UI.restOpen, tot = R.reduce((a, s) => a + (Number(s.total) || 0), 0);
   return `<div class="panel" style="margin-top:12px;border:2px solid #6366f1">
     <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center">
