@@ -8,15 +8,22 @@ srv = http.server.ThreadingHTTPServer(("127.0.0.1", 8825), functools.partial(htt
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 FAKE = open("/home/claude/msango-maduka/tests/fakefb.js").read()
 C = "wadai_na_wadaiwa/"; D = datetime.date.today().isoformat()
+import time
+def b36(n):
+    a="0123456789abcdefghijklmnopqrstuvwxyz"; o=""
+    while n: o=a[n%36]+o; n//=36
+    return o
+T0=int(time.time()*1000)-3600000
+MS1="id-aaa"+b36(T0); MS2="id-bbb"+b36(T0+400)
 store = {C + "data": {"settings": {"appPassword": None}},
   C + "stockItems__0": {"part": 0, "of": 1, "items": [{"id": "c1", "name": "CHAIN", "store": "dukani"}]},
   C + "stockMovements__0": {"part": 0, "of": 1, "items": [
      {"id": "m0", "itemId": "c1", "type": "in", "qty": 20, "date": D},
-     {"id": "ms1", "itemId": "c1", "type": "out", "qty": 2, "destination": "Sale", "date": D},
-     {"id": "ms2", "itemId": "c1", "type": "out", "qty": 3, "destination": "Sale", "date": D},
+     {"id": MS1, "itemId": "c1", "type": "out", "qty": 2, "destination": "Sale", "date": D},
+     {"id": MS2, "itemId": "c1", "type": "out", "qty": 3, "destination": "Sale", "date": D},
      {"id": "ms3", "itemId": "c1", "type": "out", "qty": 1, "destination": "Sale", "date": D, "hidden": True}]},
   C + "products__0": {"part": 0, "of": 1, "items": [{"id": "p1", "name": "CHAIN", "price": 12000}]},
-  C + "sales__0": {"part": 0, "of": 1, "items": [{"id": "s1", "itemId": "c1", "itemName": "CHAIN", "sellPrice": 12000, "qty": 2, "total": 24000, "date": D, "movementId": "ms1", "store": "dukani"}]}}
+  C + "sales__0": {"part": 0, "of": 1, "items": [{"id": "s1", "itemId": "c1", "itemName": "CHAIN", "sellPrice": 12000, "qty": 2, "total": 24000, "date": D, "movementId": MS1, "store": "dukani", "customer": "MAMA ZUHURA"}]}}
 with sync_playwright() as pw:
     b = pw.chromium.launch(); ctx = b.new_context()
     ctx.add_init_script("localStorage.setItem('SCEN', %s);" % json.dumps(json.dumps({"store": store, "user": {"email": "biz@test.com"}, "rules": "open"})))
@@ -32,11 +39,13 @@ with sync_playwright() as pw:
     p.goto("http://127.0.0.1:8825/index.html"); p.wait_for_timeout(1500)
     p.wait_for_timeout(2500)
     assert p.evaluate("lostSales().length") == 0
-    r = p.evaluate("STATE.sales.find(s=>s.movementId==='ms2')"); print("auto-restored:", r["id"], r["customer"], r["sellPrice"], r["qty"])
-    assert r["id"] == "rs_ms2" and r["sellPrice"] == 12000 and r["qty"] == 3 and r["restored"]
+    r = p.evaluate("STATE.sales.find(s=>s.movementId==='"+MS2+"')"); print("auto-restored:", r["id"], r["customer"], r["sellPrice"], r["qty"])
+    assert r["customer"] == "MAMA ZUHURA" and r["custGuess"] and abs(r["soldAt"]-(T0+400))<5 and r["id"] == "rs_"+MS2 and r["sellPrice"] == 12000 and r["qty"] == 3 and r["restored"]
     assert p.evaluate("STATE.sales.filter(s=>s.movementId==='ms3').length") == 0   # iliyofutwa makusudi haigusi
     cl = p.evaluate("db.collection('wadai_na_wadaiwa').doc('sales__0').get().then(s=>s.data().items.map(x=>x.id).sort())"); print("cloud sales:", cl)
-    assert cl == ["rs_ms2", "s1"], cl
+    assert cl == ["rs_"+MS2, "s1"], cl
+    assert "MAMA ZUHURA" in p.evaluate("UI.restOpen=true; restoredSalesPanel()")
+    rl = p.evaluate("reportLinesAll().filter(x=>x.restored).length"); assert rl == 1, rl
     p.evaluate("autoRestoreLostSales()"); p.wait_for_timeout(500)
     assert p.evaluate("STATE.sales.length") == 2   # haijirudii
     # mauzo mapya: stock + mauzo pamoja, nakala kwenye rekodi ya stock

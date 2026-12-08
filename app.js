@@ -30,7 +30,7 @@ if (CONFIG_IS_SET) {
   docRef = db.collection("wadai_na_wadaiwa").doc("data");
 }
 
-const APP_VERSION = "v78";
+const APP_VERSION = "v79";
 let STATE = { posSales: [], entries: [], products: [], stockItems: [], stockMovements: [], sales: [], deliveries: [], settings: { appPassword: null, reportsPassword: "eric1234" } };
 let STATE_LOADED = false;
 let AUTH_READY = false;
@@ -3574,6 +3574,7 @@ function renderSalesPage() {
   </div>
 
   ${lostSalesPanel()}
+  ${restoredSalesPanel()}
   <div class="panel" style="margin-top:12px">
     <h3>➕ Record a Sale — ${UI.salesStore === "godown" ? "Godown" : "Dukani"}</h3>
     <input id="sl-customer" class="field" placeholder="Customer name (optional)" value="${esc(f.customer)}" oninput="setSaleField('customer',this.value)">
@@ -3700,7 +3701,7 @@ function renderSaleRow(s) {
   }
   return `
     <tr>
-      <td>${esc(s.itemName)}${s.customer ? ` <span style="color:#8290a4;font-size:11px">· ${esc(s.customer)}</span>` : ""}${isSalePending(s.id) ? ` <span title="Iko kwenye kifaa hiki tu — usifunge app" style="font-size:10px;font-weight:700;background:#fef3c7;color:#92400e;border-radius:10px;padding:1px 6px">⏳ cloud</span>` : ""}${s.restored ? ` <span style="font-size:10px;font-weight:700;background:#e0e7ff;color:#3730a3;border-radius:10px;padding:1px 6px">♻️ yamerudishwa</span>` : ""}</td>
+      <td>${esc(s.itemName)}${s.customer ? ` <span style="color:#8290a4;font-size:11px">· ${esc(s.customer)}</span>` : ""}${isSalePending(s.id) ? ` <span title="Iko kwenye kifaa hiki tu — usifunge app" style="font-size:10px;font-weight:700;background:#fef3c7;color:#92400e;border-radius:10px;padding:1px 6px">⏳ cloud</span>` : ""}${s.restored ? ` <span title="Yalipotea mtandao ulipokatika, yamerudishwa na mfumo${s.custGuess ? " · mteja amekisiwa kutoka oda ile ile" : ""}${s.priceGuess ? " · bei kutoka Products" : ""}" style="font-size:10px;font-weight:700;background:#e0e7ff;color:#3730a3;border-radius:10px;padding:1px 6px">♻️ yamerudishwa${s.soldAt ? " · " + fmtTime(s.soldAt) : ""}</span>` : ""}</td>
       <td>${s.qty} × ${fmt(s.sellPrice)}</td>
       <td class="rt-amount">${fmt(s.total)}</td>
       <td style="white-space:nowrap">
@@ -3778,6 +3779,36 @@ function submitSale() {
    ♻️ kuyarudisha kwenye Mauzo (mteja/bei kutoka nakala ya rekodi ya stock, au bei ya Products), au
    ↩️ kurudisha stock kama mauzo hayo hayakufanyika kweli.
    ===================================================================== */
+/* Muda halisi wa rekodi: uid() inaishia na Date.now() (herufi 8 za base36) → tunajua saa ya mauzo hata bila createdAt. */
+function tsOfId(id) {
+  const t = parseInt(String(id || "").slice(-8), 36);
+  return t > 1.6e12 && t < 2.2e12 ? t : 0;
+}
+/* Mteja wa mauzo yaliyopotea: mauzo ya fomu moja yalihifadhiwa sekunde chache pamoja. Kama mstari mwingine
+   wa oda hiyo ulifika salama, tunachukua mteja wake (mstari wa karibu zaidi kwa muda, siku na stoo ile ile). */
+function guessLostCustomer(m, it) {
+  if (m.customer) return { customer: m.customer, sure: true };
+  const t = m.createdAt || tsOfId(m.id);
+  if (!t) return null;
+  const store = it && it.store === "godown" ? "godown" : "dukani";
+  let best = null, gap = 8000;
+  (STATE.sales || []).forEach((s) => {
+    if (s.restored || s.date !== m.date || (s.store || "dukani") !== store) return;
+    const st = tsOfId(s.movementId) || s.createdAt || 0;
+    const g = Math.abs(st - t);
+    if (st && g <= gap) { gap = g; best = s; }
+  });
+  return best ? { customer: best.customer || "Walk-in Customer", sure: false } : null;
+}
+function lostSaleRecord(x, fallbackCust) {
+  const price = lostSalePrice(x), qty = Number(x.m.qty) || 0;
+  const g = guessLostCustomer(x.m, x.it);
+  const t = x.m.createdAt || tsOfId(x.m.id) || Date.now();
+  return { id: x.m.saleId || "rs_" + x.m.id, itemId: x.m.itemId, itemName: x.it ? x.it.name : "(bidhaa imefutwa)", sellPrice: price, qty, total: price * qty,
+    buyPrice: x.m.buyPrice != null ? x.m.buyPrice : (x.it ? buyPriceOf(x.it) : null), date: x.m.date || todayStr(), movementId: x.m.id,
+    store: x.it && x.it.store === "godown" ? "godown" : "dukani", customer: (g && g.customer) || fallbackCust || "Mauzo yaliyorudishwa",
+    custGuess: !!(g && !g.sure), soldAt: t, createdAt: t, restored: true, restoredAt: Date.now(), priceGuess: !(x.m.price != null && x.m.price !== "") };
+}
 function isSalePending(id) { const p = MERGE_PENDING.sales; return !!(p && p.ups && p.ups[id]); }
 function lostSales() {
   const have = new Set((STATE.sales || []).map((x) => x.movementId).filter(Boolean));
@@ -3791,6 +3822,35 @@ function lostSalePrice(x) {
   if (x.m.price != null && x.m.price !== "") return Number(x.m.price);
   const pr = x.it ? productByName(x.it.name) : null;
   return pr && Number(pr.price) > 0 ? Number(pr.price) : 0;
+}
+function fmtTime(t) { const d = new Date(t); return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"); }
+function restoredSalesList() { return (STATE.sales || []).filter((s) => s.restored && (s.store || "dukani") === (UI.salesStore || "dukani")).sort((a, b) => (b.soldAt || b.createdAt || 0) - (a.soldAt || a.createdAt || 0)); }
+function restoredSalesPanel() {
+  const R = restoredSalesList();
+  if (!R.length) return "";
+  const open = UI.restOpen, tot = R.reduce((a, s) => a + (Number(s.total) || 0), 0);
+  return `<div class="panel" style="margin-top:12px;border:2px solid #6366f1">
+    <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center">
+      <h3 style="margin:0">♻️ Mauzo yaliyorudishwa (${R.length}) · ${fmt(tot)}</h3>
+      <div style="display:flex;gap:6px"><button class="btn btn-sm" onclick="UI.restOpen=!UI.restOpen;rerender();">${open ? "Funga" : "👀 Angalia"}</button><button class="btn btn-sm btn-primary" onclick="printRestoredSales()">🖨️ Print</button></div>
+    </div>
+    <p style="font-size:12px;color:#6b7280;margin:6px 0 0">Yalipotea mtandao ulipokatika; mfumo umeyarudisha kwenye Sales na Ripoti. Yenye <b>*</b> = mteja amekisiwa kutoka oda ile ile · <b>†</b> = bei kutoka Products. Rekebisha kwa ✏️ ikihitajika.</p>
+    ${open ? `<table class="recent-table" style="margin-top:8px"><thead><tr><th>Tarehe</th><th>Saa</th><th>Mteja</th><th>Bidhaa</th><th style="text-align:right">Idadi</th><th style="text-align:right">Bei</th><th style="text-align:right">Jumla</th></tr></thead><tbody>
+      ${R.map((s) => `<tr><td>${esc(s.date)}</td><td>${s.soldAt ? fmtTime(s.soldAt) : "—"}</td><td>${esc(s.customer || "")}${s.custGuess ? " *" : ""}</td><td>${esc(s.itemName)}</td><td style="text-align:right">${s.qty}</td><td style="text-align:right">${fmt(s.sellPrice)}${s.priceGuess ? " †" : ""}</td><td style="text-align:right">${fmt(s.total)}</td></tr>`).join("")}
+    </tbody></table>` : ""}
+  </div>`;
+}
+function printRestoredSales() {
+  const R = restoredSalesList(); if (!R.length) return;
+  const tot = R.reduce((a, s) => a + (Number(s.total) || 0), 0);
+  const rows = R.map((s, i) => `<tr><td>${i + 1}</td><td>${esc(s.date)}</td><td>${s.soldAt ? fmtTime(s.soldAt) : "—"}</td><td>${esc(s.customer || "")}${s.custGuess ? " *" : ""}</td><td>${esc(s.itemName)}</td><td class="r">${s.qty}</td><td class="r">${fmt(s.sellPrice)}${s.priceGuess ? " †" : ""}</td><td class="r">${fmt(s.total)}</td></tr>`).join("");
+  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Mauzo yaliyorudishwa</title><style>body{font:13px system-ui,sans-serif;margin:24px}table{border-collapse:collapse;width:100%}th,td{border:1px solid #999;padding:5px 7px;text-align:left}th{background:#eee}.r{text-align:right}h2{margin:0 0 4px}p{margin:2px 0 12px;color:#444}</style></head><body>
+    <h2>♻️ Mauzo yaliyorudishwa — ${UI.salesStore === "godown" ? "Godown" : "Dukani"}</h2><p>Yamechapishwa ${todayStr()} ${fmtTime(Date.now())} · * mteja amekisiwa · † bei kutoka Products</p>
+    <table><thead><tr><th>#</th><th>Tarehe</th><th>Saa</th><th>Mteja</th><th>Bidhaa</th><th class="r">Idadi</th><th class="r">Bei</th><th class="r">Jumla</th></tr></thead><tbody>${rows}
+    <tr><th colspan="7" class="r">JUMLA</th><th class="r">${fmt(tot)}</th></tr></tbody></table></body></html>`;
+  const w = window.open("", "_blank");
+  if (!w) { alert("Ruhusu popups ili kuprint."); return; }
+  w.document.write(html); w.document.close(); w.focus(); setTimeout(() => w.print(), 300);
 }
 function lostSalesPanel() {
   const L = lostSales();
@@ -3818,12 +3878,7 @@ function restoreLostSales(which) {
   if (!L.length || !L[0]) return;
   const cust = (UI.lostCust || "").trim();
   if (!confirm(`Rudisha mauzo ${L.length} kwenye Mauzo?${cust ? "\nMteja (kwa yasiyo na jina): " + cust : ""}\n\nBei isiyojulikana inachukuliwa kutoka Products — unaweza kuirekebisha kwa ✏️ baadaye. Stock haibadiliki.`)) return;
-  L.forEach((x) => {
-    const price = lostSalePrice(x), qty = Number(x.m.qty) || 0;
-    STATE.sales.push({ id: x.m.saleId || "rs_" + x.m.id, itemId: x.m.itemId, itemName: x.it ? x.it.name : "(bidhaa imefutwa)", sellPrice: price, qty, total: price * qty,
-      buyPrice: x.m.buyPrice != null ? x.m.buyPrice : (x.it ? buyPriceOf(x.it) : null), date: x.m.date || todayStr(), movementId: x.m.id,
-      store: x.it && x.it.store === "godown" ? "godown" : "dukani", customer: x.m.customer || cust || "Mauzo yaliyorudishwa", createdAt: x.m.createdAt || Date.now(), restored: true });
-  });
+  L.forEach((x) => STATE.sales.push(lostSaleRecord(x, cust)));
   saveSales();
   UI.saleMsg = { ok: true, text: `♻️ Mauzo ${L.length} yamerudishwa. Angalia bei na mteja, rekebisha kwa ✏️ ikihitajika.` };
   rerender();
@@ -3835,14 +3890,19 @@ function autoRestoreLostSales() {
   if (mergeHasPending("sales") || mergeHasPending("stockMovements")) return;   // kifaa hiki bado kinatuma — subiri
   const fresh = Date.now() - 3 * 60000;
   const L = lostSales().filter((x) => !(x.m.createdAt > fresh));
-  if (!L.length) return;
-  autoRestoreLostSales.busy = true;
-  L.forEach((x) => {
-    const price = lostSalePrice(x), qty = Number(x.m.qty) || 0;
-    STATE.sales.push({ id: x.m.saleId || "rs_" + x.m.id, itemId: x.m.itemId, itemName: x.it ? x.it.name : "(bidhaa imefutwa)", sellPrice: price, qty, total: price * qty,
-      buyPrice: x.m.buyPrice != null ? x.m.buyPrice : (x.it ? buyPriceOf(x.it) : null), date: x.m.date || todayStr(), movementId: x.m.id,
-      store: x.it && x.it.store === "godown" ? "godown" : "dukani", customer: x.m.customer || "Mauzo yaliyorudishwa", createdAt: x.m.createdAt || Date.now(), restored: true });
+  // yaliyorudishwa na v78 bila mteja/saa: yaboreshe sasa
+  let fixed = 0;
+  STATE.sales = STATE.sales.map((s) => {
+    if (!s.restored || s.soldAt || !s.movementId) return s;
+    const m = STATE.stockMovements.find((y) => y.id === s.movementId); if (!m) return s;
+    const g = s.customer === "Mauzo yaliyorudishwa" ? guessLostCustomer(m, itemById(m.itemId)) : null;
+    fixed++;
+    const t = m.createdAt || tsOfId(m.id) || s.createdAt;
+    return { ...s, soldAt: t, createdAt: t, restoredAt: s.restoredAt || Date.now(), customer: g ? g.customer : s.customer, custGuess: !!g || s.custGuess, priceGuess: s.priceGuess != null ? s.priceGuess : !(m.price != null && m.price !== "") };
   });
+  if (!L.length) { if (fixed) saveSales(); return; }
+  autoRestoreLostSales.busy = true;
+  L.forEach((x) => STATE.sales.push(lostSaleRecord(x)));
   Promise.resolve(saveSales()).finally(() => { autoRestoreLostSales.busy = false; });
   try { eeToast(`♻️ Mauzo ${L.length} yaliyopotea yamerudishwa yenyewe kwenye Sales.`); } catch (e) {}
   rerender();
