@@ -15,7 +15,7 @@ T = 1795000000000
 dl = {"id": "d1", "store": "dukani", "supplier": "Kinglion", "date": "2026-11-28", "createdAt": T, "total": 0, "rows": [
   {"name": "BRAKE PAD", "qty": 30, "price": 2000, "itemId": "bp", "movementId": "mbp"},
   {"name": "CHAIN", "qty": 5, "price": 9000, "itemId": "c1", "movementId": "mc1"}]}
-store = {C + "data": {"settings": {"appPassword": None}},
+store = {C + "data": {"settings": {"appPassword": None, "godownWipeId": "2026-12-07-godown-wipe"}},
   C + "stockItems__0": {"part": 0, "of": 1, "items": [
      {"id": "c1", "name": "CHAIN", "store": "dukani"}, {"id": "c2", "name": "chain ", "store": "dukani", "lowStockLimit": "4"},
      {"id": "g1", "name": "CHAIN", "store": "godown"}]},

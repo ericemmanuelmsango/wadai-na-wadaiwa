@@ -30,7 +30,7 @@ if (CONFIG_IS_SET) {
   docRef = db.collection("wadai_na_wadaiwa").doc("data");
 }
 
-const APP_VERSION = "v75";
+const APP_VERSION = "v76";
 let STATE = { posSales: [], entries: [], products: [], stockItems: [], stockMovements: [], sales: [], deliveries: [], settings: { appPassword: null, reportsPassword: "eric1234" } };
 let STATE_LOADED = false;
 let AUTH_READY = false;
@@ -729,6 +729,7 @@ function reloadFromCloud() {
       })
     : docRef.get({ source: "server" }).then((doc) => (doc.exists ? doc.data() : {}));
   getter.then((data) => {
+    if (STORAGE_MODE === "split") { SPLIT_FIELDS.forEach((f) => mergeSetBase(f, data[f])); mergeOverlayPending(data); }   // kazi isiyofika cloud bado isipotee kwenye skrini
     applyCloudData(data);
     UI.sync = { fromCache: false, pending: false, at: new Date() };
     UI.syncCheckMsg = { ok: true, text: "✅ Fresh data loaded from the cloud." };
@@ -3571,6 +3572,7 @@ function renderSalesPage() {
     <button class="mode-btn ${UI.salesStore === "godown" ? "active" : ""}" onclick="setSalesStore('godown')">🏭 Godown</button>
   </div>
 
+  ${lostSalesPanel()}
   <div class="panel" style="margin-top:12px">
     <h3>➕ Record a Sale — ${UI.salesStore === "godown" ? "Godown" : "Dukani"}</h3>
     <input id="sl-customer" class="field" placeholder="Customer name (optional)" value="${esc(f.customer)}" oninput="setSaleField('customer',this.value)">
@@ -3697,7 +3699,7 @@ function renderSaleRow(s) {
   }
   return `
     <tr>
-      <td>${esc(s.itemName)}${s.customer ? ` <span style="color:#8290a4;font-size:11px">· ${esc(s.customer)}</span>` : ""}</td>
+      <td>${esc(s.itemName)}${s.customer ? ` <span style="color:#8290a4;font-size:11px">· ${esc(s.customer)}</span>` : ""}${isSalePending(s.id) ? ` <span title="Iko kwenye kifaa hiki tu — usifunge app" style="font-size:10px;font-weight:700;background:#fef3c7;color:#92400e;border-radius:10px;padding:1px 6px">⏳ cloud</span>` : ""}${s.restored ? ` <span style="font-size:10px;font-weight:700;background:#e0e7ff;color:#3730a3;border-radius:10px;padding:1px 6px">♻️ yamerudishwa</span>` : ""}</td>
       <td>${s.qty} × ${fmt(s.sellPrice)}</td>
       <td class="rt-amount">${fmt(s.total)}</td>
       <td style="white-space:nowrap">
@@ -3755,19 +3757,81 @@ function submitSale() {
     const qty = Number(r.qty);
     const price = Number(r.price);
     const buyPrice = buyPriceOf(stockItem);
-    const movementId = uid();
-    STATE.stockMovements.push({ id: movementId, itemId: stockItem.id, type: "out", qty, destination: "Sale", date: f.date });
+    const movementId = uid(), saleId = uid();
+    // nakala ya mauzo ndani ya rekodi ya stock — mauzo yakipotea, yanarudishwa kamili (mteja, bei)
+    STATE.stockMovements.push({ id: movementId, itemId: stockItem.id, type: "out", qty, destination: "Sale", date: f.date, saleId, customer: f.customer.trim(), price, buyPrice, createdAt: Date.now() });
     STATE.sales.push({
-      id: uid(), itemId: stockItem.id, itemName: stockItem.name, sellPrice: price, qty,
+      id: saleId, itemId: stockItem.id, itemName: stockItem.name, sellPrice: price, qty,
       total: price * qty, buyPrice, date: f.date || todayStr(), movementId, store: f.store, customer: f.customer.trim(), createdAt: Date.now(),
     });
   });
-  saveStockMovements();
-  saveSales();
+  saveAtomic(["stockMovements", "sales"]);   // stock na mauzo pamoja — vyote vifike cloud au hakuna
 
   UI.saleForm = null;
-  UI.saleMsg = { ok: true, text: `${validRows.length} sale(s) recorded.` };
+  UI.saleMsg = { ok: true, text: `${validRows.length} sale(s) recorded. ⏳ Usifunge app mpaka alama ya ⏳ kwenye mauzo hayo ipotee (yamefika cloud).` };
   rerender();
+}
+/* =====================================================================
+   ♻️ MAUZO YALIYOPOTEA — stock ilipungua (rekodi ya "Sale") lakini rekodi ya mauzo haipo.
+   Mauzo yaliyofutwa makusudi HAYAHUSIKI (rekodi zao za stock zimefichwa). Kila moja unaweza:
+   ♻️ kuyarudisha kwenye Mauzo (mteja/bei kutoka nakala ya rekodi ya stock, au bei ya Products), au
+   ↩️ kurudisha stock kama mauzo hayo hayakufanyika kweli.
+   ===================================================================== */
+function isSalePending(id) { const p = MERGE_PENDING.sales; return !!(p && p.ups && p.ups[id]); }
+function lostSales() {
+  const have = new Set((STATE.sales || []).map((x) => x.movementId).filter(Boolean));
+  const haveIds = new Set((STATE.sales || []).map((x) => x.id));
+  const from = (() => { const d = new Date(); d.setDate(d.getDate() - 30); return d.toISOString().slice(0, 10); })();   // siku 30 zilizopita tu (za zamani zilifutwa kwa njia ya zamani)
+  return STATE.stockMovements.filter((m) => m.type === "out" && m.destination === "Sale" && !m.hidden && String(m.date || "") >= from && !have.has(m.id) && !(m.saleId && haveIds.has(m.saleId)))
+    .map((m) => ({ m, it: itemById(m.itemId) }))
+    .sort((a, b) => (a.m.date < b.m.date ? 1 : a.m.date > b.m.date ? -1 : 0));
+}
+function lostSalePrice(x) {
+  if (x.m.price != null && x.m.price !== "") return Number(x.m.price);
+  const pr = x.it ? productByName(x.it.name) : null;
+  return pr && Number(pr.price) > 0 ? Number(pr.price) : 0;
+}
+function lostSalesPanel() {
+  const L = lostSales();
+  if (!L.length) return "";
+  const open = UI.lostOpen;
+  const tot = L.reduce((a, x) => a + lostSalePrice(x) * (Number(x.m.qty) || 0), 0);
+  return `<div class="panel" style="margin-top:12px;border:2px solid #dc2626">
+    <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center">
+      <h3 style="margin:0">⚠️ Mauzo ${L.length} yamepotea — stock ilipungua lakini rekodi ya mauzo haipo</h3>
+      <button class="btn btn-sm" onclick="UI.lostOpen=!UI.lostOpen;rerender();">${open ? "Funga" : "👀 Yaangalie"}</button>
+    </div>
+    <p style="font-size:12px;color:#6b7280;margin:6px 0 0">Thamani (kwa bei ya kuuza): <b>${fmt(tot)}</b>. Hii hutokea mtandao ukikatika wakati wa kuhifadhi. ♻️ = rudisha kwenye Mauzo · ↩️ = mauzo hayakufanyika, rudisha stock.</p>
+    ${open ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin:10px 0">
+        <input id="lost-cust" class="field field-sm" style="max-width:240px" placeholder="Jina la mteja (kama unamjua)" value="${esc(UI.lostCust || "")}" oninput="UI.lostCust=this.value">
+        <button class="btn btn-sm btn-primary" onclick="restoreLostSales('all')">♻️ Rudisha YOTE kwenye Mauzo</button>
+      </div>
+      <table class="recent-table"><thead><tr><th>Tarehe</th><th>Bidhaa</th><th>Stoo</th><th style="text-align:right">Idadi</th><th style="text-align:right">Bei</th><th>Mteja</th><th></th></tr></thead><tbody>
+      ${L.map((x) => `<tr><td>${esc(x.m.date || "")}</td><td>${esc(x.it ? x.it.name : "(bidhaa imefutwa)")}</td><td>${x.it && x.it.store === "godown" ? "Godown" : "Dukani"}</td><td style="text-align:right">${x.m.qty}</td><td style="text-align:right">${lostSalePrice(x) ? fmt(lostSalePrice(x)) : "—"}</td><td>${esc(x.m.customer || "—")}</td>
+        <td style="white-space:nowrap"><button class="icon-btn" title="Rudisha kwenye Mauzo" onclick="restoreLostSales('${x.m.id}')">♻️</button><button class="icon-btn" title="Mauzo hayakufanyika — rudisha stock" onclick="returnLostStock('${x.m.id}')">↩️</button></td></tr>`).join("")}
+      </tbody></table>` : ""}
+  </div>`;
+}
+function restoreLostSales(which) {
+  const L = lostSales().filter((x) => which === "all" || x.m.id === which);
+  if (!L.length || !L[0]) return;
+  const cust = (UI.lostCust || "").trim();
+  if (!confirm(`Rudisha mauzo ${L.length} kwenye Mauzo?${cust ? "\nMteja (kwa yasiyo na jina): " + cust : ""}\n\nBei isiyojulikana inachukuliwa kutoka Products — unaweza kuirekebisha kwa ✏️ baadaye. Stock haibadiliki.`)) return;
+  L.forEach((x) => {
+    const price = lostSalePrice(x), qty = Number(x.m.qty) || 0;
+    STATE.sales.push({ id: x.m.saleId || uid(), itemId: x.m.itemId, itemName: x.it ? x.it.name : "(bidhaa imefutwa)", sellPrice: price, qty, total: price * qty,
+      buyPrice: x.m.buyPrice != null ? x.m.buyPrice : (x.it ? buyPriceOf(x.it) : null), date: x.m.date || todayStr(), movementId: x.m.id,
+      store: x.it && x.it.store === "godown" ? "godown" : "dukani", customer: x.m.customer || cust || "Yaliyorudishwa", createdAt: x.m.createdAt || Date.now(), restored: true });
+  });
+  saveSales();
+  UI.saleMsg = { ok: true, text: `♻️ Mauzo ${L.length} yamerudishwa. Angalia bei na mteja, rekebisha kwa ✏️ ikihitajika.` };
+  rerender();
+}
+function returnLostStock(id) {
+  const x = lostSales().find((y) => y.m.id === id); if (!x) return;
+  if (!confirm(`Mauzo haya HAYAKUFANYIKA?\n${x.it ? x.it.name : ""} × ${x.m.qty} (${x.m.date})\n\nStock itarudishwa (+${x.m.qty}).`)) return;
+  STATE.stockMovements = STATE.stockMovements.filter((m) => m.id !== id);
+  saveStockMovements(); rerender();
 }
 function deleteSale(id) {
   if (!confirm("Delete this sale record?\n\nStock will NOT come back — the items stay sold/out of stock.")) return;
@@ -7270,7 +7334,7 @@ function offlineBlocked() {
 [
   "addProduct", "archiveDelivery", "archiveEntry", "archiveRepFolder", "archiveReportRow", "archiveCustomerSales",
   "changeAppPassword", "changeReportsPassword", "deleteCharge", "deleteDelivery", "deleteMainExpense", "deleteMovement",
-  "deletePayment", "deleteSale", "deleteSaleFile", "handleLogoUpload", "importBulkProducts", "mergeAccounts", "mergeAllDuplicates",
+  "deletePayment", "deleteSale", "deleteSaleFile", "restoreLostSales", "returnLostStock", "handleLogoUpload", "importBulkProducts", "mergeAccounts", "mergeAllDuplicates",
   "permanentlyDeleteProduct", "purgeSalesForever", "purgeAfterPdf", "purgeRepFolder", "rcvDeleteSelected", "recordPayment",
   "removeLogo", "removePhoto", "renameProduct", "repairStock", "restoreEntry", "restoreProduct", "restorePurge", "restoreRepFolder",
   "restoreReportRow", "restoreSaleFile", "saveCategory", "saveEditedCharge", "saveEditedSale", "saveLimit", "saveMainExpense",
