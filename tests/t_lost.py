@@ -30,13 +30,15 @@ with sync_playwright() as pw:
     p = ctx.new_page(); errs = []
     p.on("pageerror", lambda e: errs.append(str(e)))
     p.goto("http://127.0.0.1:8825/index.html"); p.wait_for_timeout(1500)
-    lost = p.evaluate("lostSales().map(x=>x.m.id)"); print("lost:", lost); assert lost == ["ms2"], lost
-    assert "yamepotea" in p.evaluate("renderSalesPage()")
-    p.on("dialog", lambda d: d.accept())
-    p.evaluate("UI.lostCust='Juma'; restoreLostSales('all')"); p.wait_for_timeout(800)
+    p.wait_for_timeout(2500)
     assert p.evaluate("lostSales().length") == 0
-    r = p.evaluate("STATE.sales.find(s=>s.movementId==='ms2')"); print("restored:", r["customer"], r["sellPrice"], r["qty"])
-    assert r["customer"] == "Juma" and r["sellPrice"] == 12000 and r["restored"]
+    r = p.evaluate("STATE.sales.find(s=>s.movementId==='ms2')"); print("auto-restored:", r["id"], r["customer"], r["sellPrice"], r["qty"])
+    assert r["id"] == "rs_ms2" and r["sellPrice"] == 12000 and r["qty"] == 3 and r["restored"]
+    assert p.evaluate("STATE.sales.filter(s=>s.movementId==='ms3').length") == 0   # iliyofutwa makusudi haigusi
+    cl = p.evaluate("db.collection('wadai_na_wadaiwa').doc('sales__0').get().then(s=>s.data().items.map(x=>x.id).sort())"); print("cloud sales:", cl)
+    assert cl == ["rs_ms2", "s1"], cl
+    p.evaluate("autoRestoreLostSales()"); p.wait_for_timeout(500)
+    assert p.evaluate("STATE.sales.length") == 2   # haijirudii
     # mauzo mapya: stock + mauzo pamoja, nakala kwenye rekodi ya stock
     p.evaluate("UI.saleForm={store:'dukani',customer:'Ali',date:todayStr(),_day:todayStr(),rows:[{id:'r1',itemName:'CHAIN',price:'15000',qty:'4'}]}; submitSale()"); p.wait_for_timeout(1200)
     mv = p.evaluate("STATE.stockMovements.find(m=>m.customer==='Ali')"); assert mv and mv["price"] == 15000 and mv["saleId"]

@@ -30,7 +30,7 @@ if (CONFIG_IS_SET) {
   docRef = db.collection("wadai_na_wadaiwa").doc("data");
 }
 
-const APP_VERSION = "v77";
+const APP_VERSION = "v78";
 let STATE = { posSales: [], entries: [], products: [], stockItems: [], stockMovements: [], sales: [], deliveries: [], settings: { appPassword: null, reportsPassword: "eric1234" } };
 let STATE_LOADED = false;
 let AUTH_READY = false;
@@ -449,6 +449,7 @@ function startSplitListener() {
       oneTimeGodownWipe();
       oneTimeProductImport();
       oneTimePurgeOldRemoved();
+      setTimeout(autoRestoreLostSales, 1500);
     }
   }, (err) => {
     // Rules don't allow reading the whole collection yet → keep working the old way.
@@ -3819,12 +3820,31 @@ function restoreLostSales(which) {
   if (!confirm(`Rudisha mauzo ${L.length} kwenye Mauzo?${cust ? "\nMteja (kwa yasiyo na jina): " + cust : ""}\n\nBei isiyojulikana inachukuliwa kutoka Products — unaweza kuirekebisha kwa ✏️ baadaye. Stock haibadiliki.`)) return;
   L.forEach((x) => {
     const price = lostSalePrice(x), qty = Number(x.m.qty) || 0;
-    STATE.sales.push({ id: x.m.saleId || uid(), itemId: x.m.itemId, itemName: x.it ? x.it.name : "(bidhaa imefutwa)", sellPrice: price, qty, total: price * qty,
+    STATE.sales.push({ id: x.m.saleId || "rs_" + x.m.id, itemId: x.m.itemId, itemName: x.it ? x.it.name : "(bidhaa imefutwa)", sellPrice: price, qty, total: price * qty,
       buyPrice: x.m.buyPrice != null ? x.m.buyPrice : (x.it ? buyPriceOf(x.it) : null), date: x.m.date || todayStr(), movementId: x.m.id,
-      store: x.it && x.it.store === "godown" ? "godown" : "dukani", customer: x.m.customer || cust || "Yaliyorudishwa", createdAt: x.m.createdAt || Date.now(), restored: true });
+      store: x.it && x.it.store === "godown" ? "godown" : "dukani", customer: x.m.customer || cust || "Mauzo yaliyorudishwa", createdAt: x.m.createdAt || Date.now(), restored: true });
   });
   saveSales();
   UI.saleMsg = { ok: true, text: `♻️ Mauzo ${L.length} yamerudishwa. Angalia bei na mteja, rekebisha kwa ✏️ ikihitajika.` };
+  rerender();
+}
+/* ♻️ KUJIREKEBISHA MWENYEWE: kila data mpya zikifika kutoka cloud, mauzo yaliyopotea yanarudishwa
+   yenyewe (bila kubonyeza kitu). id ni "rs_<rekodi ya stock>" → vifaa viwili vikifanya kwa pamoja, hakuna nakala mbili. */
+function autoRestoreLostSales() {
+  if (autoRestoreLostSales.busy || !STATE_LOADED) return;
+  if (mergeHasPending("sales") || mergeHasPending("stockMovements")) return;   // kifaa hiki bado kinatuma — subiri
+  const fresh = Date.now() - 3 * 60000;
+  const L = lostSales().filter((x) => !(x.m.createdAt > fresh));
+  if (!L.length) return;
+  autoRestoreLostSales.busy = true;
+  L.forEach((x) => {
+    const price = lostSalePrice(x), qty = Number(x.m.qty) || 0;
+    STATE.sales.push({ id: x.m.saleId || "rs_" + x.m.id, itemId: x.m.itemId, itemName: x.it ? x.it.name : "(bidhaa imefutwa)", sellPrice: price, qty, total: price * qty,
+      buyPrice: x.m.buyPrice != null ? x.m.buyPrice : (x.it ? buyPriceOf(x.it) : null), date: x.m.date || todayStr(), movementId: x.m.id,
+      store: x.it && x.it.store === "godown" ? "godown" : "dukani", customer: x.m.customer || "Mauzo yaliyorudishwa", createdAt: x.m.createdAt || Date.now(), restored: true });
+  });
+  Promise.resolve(saveSales()).finally(() => { autoRestoreLostSales.busy = false; });
+  try { eeToast(`♻️ Mauzo ${L.length} yaliyopotea yamerudishwa yenyewe kwenye Sales.`); } catch (e) {}
   rerender();
 }
 function returnLostStock(id) {
