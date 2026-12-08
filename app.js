@@ -30,7 +30,7 @@ if (CONFIG_IS_SET) {
   docRef = db.collection("wadai_na_wadaiwa").doc("data");
 }
 
-const APP_VERSION = "v76";
+const APP_VERSION = "v77";
 let STATE = { posSales: [], entries: [], products: [], stockItems: [], stockMovements: [], sales: [], deliveries: [], settings: { appPassword: null, reportsPassword: "eric1234" } };
 let STATE_LOADED = false;
 let AUTH_READY = false;
@@ -5630,6 +5630,14 @@ function rcvItemTable(rows, f) {
     ${list.map((x) => { const ids = rows.filter((r) => r.name.toLowerCase() === x.name.toLowerCase()).map((r) => r.id); return `<tr><td class="no-print"><input type="checkbox" ${ids.every((id) => f.sel[id]) ? "checked" : ""} onchange="rcvToggleMany('${ids.join(",")}',this.checked)"></td><td>${esc(x.name)}</td>${both ? `<td style="text-align:right">${rcvNum(x.dukani)}</td><td style="text-align:right">${rcvNum(x.godown)}</td>` : ""}<td style="text-align:right"><b>${rcvNum(x.qty)}</b></td><td style="text-align:right">${x.times}</td><td>${x.last}</td><td style="text-align:right">${x.value ? fmt(x.value) : "—"}</td></tr>`; }).join("")}
   </tbody></table>`;
 }
+function rcvDayBody(d, list, open, both, f) {
+  return `      <div class="rcv-day ${open ? "" : "rcv-closed"}" style="${open ? "" : "display:none"}">
+        <div class="print-day-label" style="font-weight:700;font-size:12.5px;padding:6px 10px">${d}</div>
+        <table class="recent-table"><thead><tr><th class="no-print" style="width:28px"><input type="checkbox" title="Chagua siku nzima" ${list.every((r) => f.sel[r.id]) ? "checked" : ""} onchange="rcvSelectDay('${d}',this.checked)"></th><th>Bidhaa</th>${both ? "<th>Stoo</th>" : ""}<th>Supplier</th><th style="text-align:right">Idadi</th><th style="text-align:right">Bei</th><th style="text-align:right">Jumla</th><th class="no-print"></th></tr></thead><tbody>
+        ${list.map((r) => UI.editingMovementId === r.id ? rcvEditRow(r, both ? 8 : 7) : `<tr><td class="no-print"><input type="checkbox" ${f.sel[r.id] ? "checked" : ""} onchange="rcvToggle('${r.id}',this.checked)"></td><td>${esc(r.name)} <button class="icon-btn no-print" title="Historia ya bidhaa" style="font-size:12px" onclick="openItemHistory('${r.itemId}')">📜</button></td>${both ? `<td>${RCV_STORE[r.store]}</td>` : ""}<td>${esc(r.supplier)}</td><td style="text-align:right">${rcvNum(r.qty)}</td><td style="text-align:right">${r.price != null ? fmt(r.price) : "—"}</td><td style="text-align:right">${r.total != null ? fmt(r.total) : "—"}</td><td class="no-print" style="white-space:nowrap"><button class="icon-btn" style="color:#1677ff" title="Rekebisha" onclick="UI.editingMovementId='${r.id}';rerender();">✏️</button><button class="icon-btn" title="Futa kumbukumbu" onclick="deleteMovement('${r.id}')">🗑️</button></td></tr>`).join("")}
+        </tbody></table>
+      </div>`;
+}
 function rcvDayTables(rows, f) {
   const days = {};
   rows.forEach((r) => (days[r.date] = days[r.date] || []).push(r));
@@ -5641,12 +5649,7 @@ function rcvDayTables(rows, f) {
     return `<div style="border:1px solid var(--line);border-radius:8px;margin-bottom:8px;overflow:hidden">
       <button class="history-toggle no-print" style="width:100%;justify-content:space-between;padding:10px 12px;margin:0" onclick="rcvState().open['${d}']=!${open};rerender();">
         <span>📅 ${d} — ${list.length} bidhaa · ${rcvNum(dq)} pcs${dv ? " · " + fmt(dv) : ""}</span><span>${open ? "▲" : "▼"}</span></button>
-      <div class="rcv-day ${open ? "" : "rcv-closed"}" style="${open ? "" : "display:none"}">
-        <div class="print-day-label" style="font-weight:700;font-size:12.5px;padding:6px 10px">${d}</div>
-        <table class="recent-table"><thead><tr><th class="no-print" style="width:28px"><input type="checkbox" title="Chagua siku nzima" ${list.every((r) => f.sel[r.id]) ? "checked" : ""} onchange="rcvSelectDay('${d}',this.checked)"></th><th>Bidhaa</th>${both ? "<th>Stoo</th>" : ""}<th>Supplier</th><th style="text-align:right">Idadi</th><th style="text-align:right">Bei</th><th style="text-align:right">Jumla</th><th class="no-print"></th></tr></thead><tbody>
-        ${list.map((r) => UI.editingMovementId === r.id ? rcvEditRow(r, both ? 8 : 7) : `<tr><td class="no-print"><input type="checkbox" ${f.sel[r.id] ? "checked" : ""} onchange="rcvToggle('${r.id}',this.checked)"></td><td>${esc(r.name)} <button class="icon-btn no-print" title="Historia ya bidhaa" style="font-size:12px" onclick="openItemHistory('${r.itemId}')">📜</button></td>${both ? `<td>${RCV_STORE[r.store]}</td>` : ""}<td>${esc(r.supplier)}</td><td style="text-align:right">${rcvNum(r.qty)}</td><td style="text-align:right">${r.price != null ? fmt(r.price) : "—"}</td><td style="text-align:right">${r.total != null ? fmt(r.total) : "—"}</td><td class="no-print" style="white-space:nowrap"><button class="icon-btn" style="color:#1677ff" title="Rekebisha" onclick="UI.editingMovementId='${r.id}';rerender();">✏️</button><button class="icon-btn" title="Futa kumbukumbu" onclick="deleteMovement('${r.id}')">🗑️</button></td></tr>`).join("")}
-        </tbody></table>
-      </div>
+      ${!open && !UI.rcvPrintAll ? "" : rcvDayBody(d, list, open, both, f)}
     </div>`;
   }).join("");
 }
@@ -5670,12 +5673,13 @@ function rcvDeleteSelected() {
   rerender();
 }
 function printReceived() {
+  if (!UI.rcvPrintAll) { UI.rcvPrintAll = true; render(); setTimeout(printReceived, 50); return; }   // siku zilizofungwa zinachorwa kwa ajili ya print tu
   const el = document.getElementById("received-print");
   if (!el) return;
   // siku zilizofungwa nazo zichapishwe
   const closed = [...el.querySelectorAll(".rcv-closed")]; closed.forEach((x) => (x.style.display = ""));
   el.classList.add("receipt-print");
-  const done = () => { el.classList.remove("receipt-print"); closed.forEach((x) => (x.style.display = "none")); window.removeEventListener("afterprint", done); };
+  const done = () => { if (!UI.rcvPrintAll) return; el.classList.remove("receipt-print"); window.removeEventListener("afterprint", done); UI.rcvPrintAll = false; rerender(); };
   window.addEventListener("afterprint", done);
   window.print();
   setTimeout(done, 60000);
