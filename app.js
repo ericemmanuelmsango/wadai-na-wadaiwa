@@ -30,7 +30,7 @@ if (CONFIG_IS_SET) {
   docRef = db.collection("wadai_na_wadaiwa").doc("data");
 }
 
-const APP_VERSION = "v85";
+const APP_VERSION = "v86";
 let STATE = { posSales: [], entries: [], products: [], stockItems: [], stockMovements: [], sales: [], deliveries: [], settings: { appPassword: null, reportsPassword: "eric1234" } };
 let STATE_LOADED = false;
 let AUTH_READY = false;
@@ -5950,7 +5950,7 @@ function renderStockByCategory(store) {
                   <span class="badge pending">${esc(it.category)}</span> <button class="icon-btn" style="color:#1677ff" onclick="UI.editingCategoryId='${it.id}';rerender();">✏️</button>
                 `}
               </div>
-              <div class="tc-qty" style="${isZeroStock(it) ? "color:#dc2636" : isLowStock(it) ? "color:#b8862f" : ""}">${qtyOf(it.id)} <small>in stock</small> <button class="icon-btn" title="Historia — stock imetoka wapi" style="font-size:13px" onclick="openItemHistory('${it.id}')">📜</button>
+              ${UI.editQtyId === it.id ? editQtyBox(it) : ""}<div class="tc-qty" style="${isZeroStock(it) ? "color:#dc2636" : isLowStock(it) ? "color:#b8862f" : ""}">${qtyOf(it.id)} <small>in stock</small> <button class="icon-btn" title="Rekebisha idadi kama umekosea" style="font-size:13px;color:#1677ff" onclick="openEditQty('${it.id}')">✏️</button> <button class="icon-btn" title="Historia — stock imetoka wapi" style="font-size:13px" onclick="openItemHistory('${it.id}')">📜</button>
                 ${isZeroStock(it) ? `<span class="badge" style="background:#ffe0e3;color:#dc2636">Zero</span>` : isLowStock(it) ? `<span class="badge pending">Low</span>` : `<span class="badge paid">OK</span>`}</div>
               <div class="tc-sub">Buying: ${buyPriceOf(it) != null ? fmt(buyPriceOf(it)) : "—"}</div>
               <div class="tc-sub">Low limit:
@@ -6018,6 +6018,43 @@ function saveQuickReceive() {
   rerender();
 }
 
+/* ✏️ v86 — Rekebisha idadi ya stock (ukikosea). Haibadilishi mizigo wala mauzo: inaandika rekodi ya
+   "Marekebisho" (iliyofichwa kwenye ripoti za kupokea/kutoa) yenye tofauti tu, na inaonekana kwenye 📜 Historia. */
+function openEditQty(itemId) {
+  UI.editQtyId = itemId; UI.editQtyVal = String(qtyOf(itemId)); UI.editQtyNote = ""; UI.editQtyMsg = "";
+  rerender();
+  setTimeout(() => { const el = document.getElementById("eq-val"); if (el) { el.focus(); el.select(); } }, 30);
+}
+function editQtyBox(it) {
+  const now = qtyOf(it.id), nv = Number(UI.editQtyVal);
+  const diff = UI.editQtyVal !== "" && !isNaN(nv) ? nv - now : 0;
+  return `<div style="border:1px solid #1677ff;border-radius:8px;padding:8px;background:#eff6ff;margin:4px 0">
+    <div style="font-size:11.5px;font-weight:700;color:#1e40af;margin-bottom:4px">✏️ Idadi sahihi ya "${esc(it.name)}" (sasa: ${now})</div>
+    <input id="eq-val" class="field field-sm" type="text" inputmode="numeric" placeholder="Idadi sahihi" value="${esc(UI.editQtyVal)}" oninput="this.value=sanitizeNum(this.value);UI.editQtyVal=this.value;const d=document.getElementById('eq-diff');if(d){const v=Number(this.value)-${now};d.textContent=this.value===''?'':(v>0?'+':'')+v+' (tofauti)';}">
+    <div id="eq-diff" style="font-size:11px;color:#64748b;margin:-2px 0 4px">${diff ? (diff > 0 ? "+" : "") + diff + " (tofauti)" : ""}</div>
+    <input id="eq-note" class="field field-sm" placeholder="Sababu (hiari) — mf. nilihesabu upya" value="${esc(UI.editQtyNote)}" oninput="UI.editQtyNote=this.value">
+    ${UI.editQtyMsg ? `<p class="np-msg" style="font-size:11.5px;margin:2px 0 4px">${esc(UI.editQtyMsg)}</p>` : ""}
+    <div style="display:flex;gap:6px">
+      <button class="btn btn-sm btn-ghost" style="flex:1" onclick="UI.editQtyId=null;rerender();">Cancel</button>
+      <button class="btn btn-sm btn-primary" style="flex:1" onclick="saveEditQty()">💾 Hifadhi</button>
+    </div></div>`;
+}
+function saveEditQty() {
+  const it = STATE.stockItems.find((x) => x.id === UI.editQtyId);
+  if (!it) { UI.editQtyId = null; return rerender(); }
+  const v = String(UI.editQtyVal).trim();
+  if (v === "" || isNaN(Number(v)) || Number(v) < 0) { UI.editQtyMsg = "Andika idadi sahihi (0 au zaidi)."; return rerender(); }
+  const now = qtyOf(it.id), want = Number(v), diff = want - now;
+  if (diff === 0) { UI.editQtyId = null; return rerender(); }
+  if (!confirm(`Badilisha stock ya "${it.name}" kutoka ${now} kuwa ${want}?`)) return;
+  const note = `Marekebisho (reset) ya mkono: ${now} → ${want}${UI.editQtyNote.trim() ? " · " + UI.editQtyNote.trim() : ""}`;
+  STATE.stockMovements.push({ id: uid(), itemId: it.id, type: diff > 0 ? "in" : "out", qty: Math.abs(diff), date: todayStr(), hidden: true, note, adj: true, createdAt: Date.now() });
+  invalidateStock();
+  saveStockMovements();
+  UI.editQtyId = null;
+  (UI.justReceived || (UI.justReceived = {}))[it.id] = Date.now();
+  rerender();
+}
 function saveCategory(itemId) {
   const val = document.getElementById("cat-" + itemId).value;
   STATE.stockItems = STATE.stockItems.map((it) => (it.id === itemId ? { ...it, category: val } : it));
