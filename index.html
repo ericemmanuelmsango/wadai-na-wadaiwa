@@ -505,6 +505,12 @@ html:not([data-theme="dark"]) body{background:#F7F3EA}
 .db-foot{background:linear-gradient(90deg,#0E0E10,#2E2818)!important;color:#E3C46A!important;border:1px solid rgba(201,162,39,.35)}
 .db-t th{background:#F0E9D8!important}
 html[data-theme="dark"] .db-t th{background:#1C1A15!important}
+  /* v81: jina la bidhaa lisilo kwenye Products */
+  .np-bad{border-color:#dc2636!important;background:#fff1f2!important;box-shadow:0 0 0 2px rgba(220,38,54,.15)!important}
+  .np-msg{color:#dc2636;font-weight:600}
+  .np-note{background:#fff1f2;border:1px solid #fca5a5;color:#b91c1c;border-radius:8px;padding:7px 10px;font-size:12.5px;margin:4px 0 10px}
+  .pick-grid .np-note{grid-column:1/-1}
+  .np-tile{border-color:#fca5a5!important;background:#fff1f2!important}
 </style>
 </head>
 <body>
@@ -513,7 +519,7 @@ html[data-theme="dark"] .db-t th{background:#1C1A15!important}
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-firestore-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
 <script src="mtandao.js?v=4"></script>
-<script src="app.js?v=112"></script>
+<script src="app.js?v=113"></script>
 <script>
 /* PRINT FIX: copy the open receipt to #print-root just before printing, so only it prints, once */
 (function () {

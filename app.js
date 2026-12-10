@@ -30,7 +30,7 @@ if (CONFIG_IS_SET) {
   docRef = db.collection("wadai_na_wadaiwa").doc("data");
 }
 
-const APP_VERSION = "v80";
+const APP_VERSION = "v81";
 let STATE = { posSales: [], entries: [], products: [], stockItems: [], stockMovements: [], sales: [], deliveries: [], settings: { appPassword: null, reportsPassword: "eric1234" } };
 let STATE_LOADED = false;
 let AUTH_READY = false;
@@ -836,8 +836,8 @@ function syncDatalists() {
     host.innerHTML = '<datalist id="product-datalist"></datalist><datalist id="supplier-datalist"></datalist>';
     document.body.appendChild(host);
   }
-  const names = STATE.products.filter((p) => !p.deleted).map((p) => p.name);
-  STATE.stockItems.forEach((it) => names.push(it.name));
+  // v81: majina ya bidhaa yanatoka PRODUCTS tu (si stock) — kila jina lianzie Products
+  const names = STATE.products.filter((p) => !p.deleted && p.name).map((p) => p.name);
   const unique = [...new Set(names)].sort((a, b) => a.localeCompare(b));
   const sig = unique.length + "|" + unique.join("\u0001").length;
   if (sig !== _productListSig) {
@@ -3447,6 +3447,7 @@ function saleStockItem(f, name) {
 }
 function saleRowHint(f, r) {
   if (!r.itemName.trim()) return "";
+  if (!inProducts(r.itemName)) return notInProductsMsg(r.itemName);
   const stockItem = saleStockItem(f, r.itemName);
   if (!stockItem) {
     const other = f.store === "godown" ? "dukani" : "godown";
@@ -3476,7 +3477,12 @@ function setSaleRow(rowId, field, value) {
   const row = f.rows.find((r) => r.id === rowId);
   if (!row) return;
   row[field] = value;
-  if (field === "itemName") return; // handled when you finish typing (onSaleItemChange)
+  if (field === "itemName") {   // v81: angalia Products papo hapo kila herufi
+    markProdField(document.getElementById("slr-name-" + rowId));
+    const h = document.getElementById("slh-" + rowId);
+    if (h) h.innerHTML = saleRowHint(f, row);
+    return;
+  }
   refreshSaleTotals(rowId);
 }
 // When an item name is chosen: fill in its SELLING price from Products (you can still change it).
@@ -3510,7 +3516,7 @@ function salePickItems(f) {
   const words = p.q.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const all = STATE.stockItems.filter((it) => (it.store || "dukani") === f.store);
   const list = all.filter((it) => (p.cat === "All" || (it.category || "Other") === p.cat) && words.every((w) => it.name.toLowerCase().includes(w)))
-    .map((it) => { const pr = productByName(it.name); return { id: it.id, name: it.name, cat: it.category || "Other", qty: qtyOf(it.id), low: Number(it.lowStockLimit) || 0, price: pr && Number(pr.price) > 0 ? Number(pr.price) : 0 }; })
+    .map((it) => { const pr = productByName(it.name); return { id: it.id, name: it.name, cat: it.category || "Other", qty: qtyOf(it.id), low: Number(it.lowStockLimit) || 0, price: pr && Number(pr.price) > 0 ? Number(pr.price) : 0, np: !inProducts(it.name) }; })
     .sort((a, b) => (b.qty > 0) - (a.qty > 0) || a.name.localeCompare(b.name));
   return { all, list };
 }
@@ -3519,21 +3525,24 @@ function salePickTiles(f) {
   const inSale = {};
   f.rows.forEach((r) => { const k = r.itemName.trim().toLowerCase(); if (k) inSale[k] = (inSale[k] || 0) + (Number(r.qty) || 0); });
   const shown = list.slice(0, 400);
-  return shown.length ? shown.map((i) => {
+  const note = searchProdNote((UI.salePick || {}).q);
+  return note + (shown.length ? shown.map((i) => {
     const n = inSale[i.name.toLowerCase()] || 0;
+    if (i.np) return `<button type="button" class="pick-tile out np-tile" onclick="pickSaleItem('${i.id}')" title="Jina hili halipo kwenye Products"><span class="pk-name">${esc(i.name)}</span><span class="pk-cat">${esc(i.cat)}</span><span class="pk-qty low">⛔ Haipo kwenye Products</span></button>`;
     return `<button type="button" class="pick-tile${i.qty <= 0 ? " out" : ""}${n ? " on" : ""}" onclick="${i.qty <= 0 ? `openItemHistory('${i.id}')` : `pickSaleItem('${i.id}')`}" title="${i.qty <= 0 ? "Bonyeza uone kwa nini ni 0" : ""}">
       ${n ? `<span class="pk-n">🛒 ${n}</span>` : ""}
       ${photoOf(i.name) ? `<span class="pk-ph"><img src="${photoSrc(i.name)}" alt="" loading="lazy"></span>` : ""}<span class="pk-name">${esc(i.name)}</span><span class="pk-cat">${esc(i.cat)}</span>
       <span class="pk-price">${i.price ? fmt(i.price) : "No price"}</span>
       <span class="pk-qty${i.qty > 0 && i.qty <= i.low ? " low" : ""}">${i.qty < 0 ? "⚠️ " + i.qty + " · 📜 kwa nini?" : i.qty === 0 ? "0 · 📜 kwa nini?" : (i.qty <= i.low ? "⚠️ " : "") + i.qty + " in stock"}</span></button>`;
   }).join("") + (list.length > shown.length ? `<div class="pick-more">Showing ${shown.length} of ${list.length} — type to search</div>` : "")
-    : `<div class="pick-more">No item found</div>`;
+    : (note ? "" : `<div class="pick-more">No item found</div>`));
 }
 function refreshSalePick() { const g = document.getElementById("sp-grid"); if (g && UI.saleForm) g.innerHTML = salePickTiles(UI.saleForm); }
 function setSalePickCat(c) { (UI.salePick || (UI.salePick = { q: "", cat: "All" })).cat = c; rerender(); }
 function pickSaleItem(id) {
   const f = UI.saleForm; if (!f) return;
   const it = STATE.stockItems.find((x) => x.id === id); if (!it) return;
+  if (!inProducts(it.name)) { alert(`⛔ "${it.name}" haipo kwenye Products.\n\nNenda Products uiongeze (jina lile lile), kisha urudi kuuza.`); return; }
   const k = it.name.toLowerCase();
   let row = f.rows.find((r) => r.itemName.trim().toLowerCase() === k);
   if (row) row.qty = String((Number(row.qty) || 0) + 1);
@@ -3593,7 +3602,7 @@ function renderSalesPage() {
         const lineTotal = (Number(r.price) || 0) * (Number(r.qty) || 0);
         return `
         <div class="item-row" style="grid-template-columns:1.4fr .9fr .6fr .9fr auto">
-          <input list="product-datalist" id="slr-name-${r.id}" class="field field-sm" placeholder="Type item name" value="${esc(r.itemName)}" oninput="setSaleRow('${r.id}','itemName',this.value)" onchange="onSaleItemChange('${r.id}')">
+          <input list="product-datalist" id="slr-name-${r.id}" class="field field-sm${inProducts(r.itemName) ? "" : " np-bad"}" placeholder="Type item name" value="${esc(r.itemName)}" oninput="setSaleRow('${r.id}','itemName',this.value)" onchange="onSaleItemChange('${r.id}')">
           <input id="slr-price-${r.id}" class="field field-sm" type="text" inputmode="decimal" placeholder="Selling price" value="${esc(r.price)}" oninput="this.value=sanitizeNum(this.value);setSaleRow('${r.id}','price',this.value)">
           <input id="slr-qty-${r.id}" class="field field-sm" type="text" inputmode="numeric" placeholder="Qty" value="${esc(r.qty)}" oninput="this.value=sanitizeNum(this.value);setSaleRow('${r.id}','qty',this.value)">
           <span class="item-line-total" id="lt-${r.id}">${fmt(lineTotal)}</span>
@@ -3742,6 +3751,8 @@ function submitSale() {
   if (!f) return;
   if (f._day !== todayStr()) { f.date = todayStr(); f._day = todayStr(); }   // fomu ya jana -> mauzo ni ya leo
   UI.saleMsg = null;
+  const notProd = f.rows.filter((r) => r.itemName.trim() && !inProducts(r.itemName));
+  if (notProd.length) { UI.saleMsg = { ok: false, text: `⛔ Haipo kwenye Products: ${notProd.map((r) => r.itemName.trim()).join(", ")}. Ongeza kwanza kwenye Products au chagua jina sahihi.` }; return rerender(); }
   const validRows = f.rows.filter((r) => r.itemName.trim() && Number(r.price) > 0 && Number(r.qty) > 0);
   if (validRows.length === 0) { UI.saleMsg = { ok: false, text: "Add at least one item with a price and quantity." }; return rerender(); }
 
@@ -4443,6 +4454,7 @@ function plItemView(salesInRange, effBuy, showHist) {
   const openK = rows.length === 1 ? rows[0].k : UI.rpItemOpen;
   const bar = `<div class="no-print" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px">
     <input id="rp-item-q" type="search" autocomplete="off" class="field field-sm" style="flex:1;min-width:200px;max-width:360px" placeholder="🔍 Tafuta bidhaa (mf. tairi, cheni, bulb)..." value="${esc(UI.rpItemQ || "")}" oninput="UI.rpItemQ=this.value;UI.rpItemOpen=null;softRerender();">
+    <div style="flex-basis:100%">${searchProdNote(UI.rpItemQ)}</div>
     <label style="font-size:12.5px;display:flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" ${UI.rpItemAll ? "checked" : ""} onchange="UI.rpItemAll=this.checked;rerender();"> Tarehe zote</label>
     <span style="font-size:11.5px;color:#8290a4">${UI.rpItemAll ? "Mauzo yote tangu mwanzo" : "Kwenye tarehe ulizochagua juu"}</span>
   </div>`;
@@ -5377,6 +5389,34 @@ function productByName(name) {
   }
   return _pmap.get(n) || null;
 }
+/* ⛔ v81 — KILA jina la bidhaa (Sales, Dukani, Godown, Reports) lirejelee PRODUCTS. Lisipokuwepo: tahadhari papo hapo. */
+function inProducts(name) {
+  const t = String(name || "").trim();
+  if (!t) return true;
+  if (productByName(t)) return true;
+  const n = normName(t);
+  return STATE.products.some((p) => !p.deleted && p.name && normName(p.name) === n);
+}
+function notInProductsMsg(name) {
+  return `<span class="np-msg">⛔ "${esc(String(name).trim())}" haipo kwenye Products — ongeza kwanza kwenye ukurasa wa Products, au chagua jina sahihi kwenye orodha.</span>`;
+}
+/* Utafutaji: kama hakuna bidhaa yoyote kwenye Products yenye maneno haya -> taarifa papo hapo.
+   extra = majina mengine yanayokubalika kwenye utafutaji huo (mf. suppliers, wateja). */
+function searchProdNote(q, extra) {
+  const words = String(q || "").toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return "";
+  const hit = (t) => { const x = String(t || "").toLowerCase(); return words.every((w) => x.includes(w)); };
+  if (STATE.products.some((p) => !p.deleted && hit(p.name))) return "";
+  if ((extra || []).some(hit)) return "";
+  return `<div class="np-note">⛔ Hakuna bidhaa inayoitwa "<b>${esc(String(q).trim())}</b>" kwenye Products. Angalia tahajia, au ongeza bidhaa hiyo kwanza kwenye Products.</div>`;
+}
+/* inaitwa kila herufi inapoandikwa kwenye kisanduku cha jina la bidhaa */
+function markProdField(el) {
+  if (!el) return true;
+  const ok = inProducts(el.value);
+  el.classList.toggle("np-bad", !ok);
+  return ok;
+}
 /* Buying price used for profit/loss: the latest price you entered (when receiving
    from a supplier, or edited on the Products page). Falls back to the average of
    past deliveries if no direct price was ever set. */
@@ -5553,6 +5593,7 @@ function renderMainStorePage(store) {
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px"><h3 style="margin:0">Current Stock — ${label}</h3>
       <button class="btn btn-sm btn-primary photo-fab" style="background:#14a37f" onclick="openPhotoTaker('')">📷 Piga picha ya bidhaa</button></div>
     <input id="stock-search-input-${store}" class="field field-sm" style="max-width:280px;margin-bottom:12px" placeholder="🔍 Search item..." value="${esc(UI.stockSearch || "")}" oninput="UI.stockSearch=this.value;softRerender();">
+    <div id="stock-np-${store}">${searchProdNote(UI.stockSearch)}</div>
     ${renderRecentReceived(store)}
     ${items.length === 0 ? `<p class="empty-note">No stock items yet. Receive your first delivery to get started.</p>` : renderStockByCategory(store)}
   </div>
@@ -5568,6 +5609,7 @@ function renderMainStorePage(store) {
       <input class="field field-sm" style="width:auto" type="date" value="${esc(UI.dispatchDateFilter || "")}" onchange="UI.dispatchDateFilter=this.value;rerender();">
       ${UI.dispatchDateFilter ? `<button class="btn btn-ghost btn-sm" onclick="UI.dispatchDateFilter='';rerender();">Clear</button>` : ""}
     </div>
+    ${searchProdNote(UI.dispatchSearch, storeMovements(store).filter((m) => m.type === "out").map((m) => m.destination))}
     ${renderMovementsByMonth(storeMovements(store).filter((m) => m.type === "out" && (!UI.dispatchDateFilter || m.date === UI.dispatchDateFilter)), UI.dispatchSearch, "openDispatchMonths" + store)}
   </div>` : ""}`;
 }
@@ -5660,6 +5702,7 @@ function renderReceivedPage(embedStore) {
       <label style="font-size:12px;display:flex;gap:4px;align-items:center"><input type="checkbox" ${f.transfers ? "checked" : ""} onchange="rcvState().transfers=this.checked;rerender();"> Onyesha uhamisho kati ya Dukani na Godown</label>
       <span style="flex:1"></span>
       ${vtab("day", "📅 Kwa siku")} ${vtab("item", "📦 Kwa bidhaa")}
+      <div style="flex-basis:100%">${searchProdNote(f.q, (STATE.deliveries || []).map((d) => d.supplier).concat(STATE.stockMovements.filter((m) => m.type === "in").map((m) => m.supplier)))}</div>
       <button class="btn btn-sm btn-primary" ${rows.length ? "" : "disabled"} onclick="printReceived()">🖨️ Print</button>
       <button class="btn btn-sm btn-primary" ${rows.length ? "" : "disabled"} onclick="pdfReceived()">📄 PDF</button>
     </div>
@@ -6083,6 +6126,7 @@ function startReceiveStock(store) {
 function deliveryRowTotal(r) { return (Number(r.price) || 0) * (Number(r.qty) || 0); }
 function deliveryRowHint(f, r) {
   if (!r.name.trim()) return "";
+  if (!inProducts(r.name)) return notInProductsMsg(r.name);
   const item = storeItems(f.store).find((it) => normName(it.name) === normName(r.name));
   if (item) {
     const bp = buyPriceOf(item);
@@ -6122,7 +6166,7 @@ function renderReceiveForm() {
       </div>
       ${f.rows.map((r) => `
         <div class="item-row" style="${cols}">
-          <input list="product-datalist" id="dr-name-${r.id}" class="field field-sm" placeholder="Item name" value="${esc(r.name)}" oninput="setDeliveryRow('${r.id}','name',this.value)" onchange="onDeliveryItemChange('${r.id}')">
+          <input list="product-datalist" id="dr-name-${r.id}" class="field field-sm${inProducts(r.name) ? "" : " np-bad"}" placeholder="Item name" value="${esc(r.name)}" oninput="setDeliveryRow('${r.id}','name',this.value)" onchange="onDeliveryItemChange('${r.id}')">
           <input id="dr-price-${r.id}" class="field field-sm" type="text" inputmode="decimal" placeholder="Bei ya kununua" value="${esc(r.price)}" oninput="this.value=sanitizeNum(this.value);setDeliveryRow('${r.id}','price',this.value)">
           <input id="dr-qty-${r.id}" class="field field-sm" type="text" inputmode="numeric" placeholder="Qty" value="${esc(r.qty)}" oninput="this.value=sanitizeNum(this.value);setDeliveryRow('${r.id}','qty',this.value)">
           <input id="dr-limit-${r.id}" class="field field-sm" type="text" inputmode="numeric" placeholder="Limit" title="Tahadhari stock ikifika idadi hii" value="${esc(r.limit || "")}" oninput="this.value=sanitizeNum(this.value);setDeliveryRow('${r.id}','limit',this.value)">
@@ -6161,7 +6205,13 @@ function setDeliveryRow(rowId, field, value) {
   const r = f.rows.find((x) => x.id === rowId);
   if (!r) return;
   r[field] = value;
-  if (field === "name") { r.simOk = false; r.simOthers = null; }
+  if (field === "name") {
+    r.simOk = false; r.simOthers = null;
+    // v81: Products papo hapo
+    const ok = markProdField(document.getElementById("dr-name-" + rowId));
+    const h = document.getElementById("drh-" + rowId);
+    if (h) h.innerHTML = ok ? (r.name.trim() && storeItems(f.store).some((it) => normName(it.name) === normName(r.name)) ? deliveryRowHint(f, r) : "") : notInProductsMsg(r.name);
+  }
   if (field === "name" || field === "category" || field === "limit") return;
   refreshDeliveryTotals(rowId);
 }
@@ -6194,6 +6244,8 @@ function submitDelivery(andPrint) {
   if (rows.length === 0) { UI.deliveryMsg = { ok: false, text: "Add at least one item with a quantity." }; return rerender(); }
   const halfFilled = f.rows.filter((r) => (r.name.trim() && !(Number(r.qty) > 0)) || (!r.name.trim() && (r.qty || r.price)));
   if (halfFilled.length) { UI.deliveryMsg = { ok: false, text: "Some rows are incomplete — every item needs a name and a quantity (or clear the row)." }; return rerender(); }
+  const notProd = f.rows.filter((r) => r.name.trim() && !inProducts(r.name));
+  if (notProd.length) { UI.deliveryMsg = { ok: false, text: `⛔ Haipo kwenye Products: ${notProd.map((r) => r.name.trim()).join(", ")}. Ongeza kwanza kwenye Products (au tumia "Add Product" na uweke stock moja kwa moja), kisha upokee.` }; return rerender(); }
   const unsure = rows.filter((r) => !r.simOk && similarGroup(r.name).length > 1);
   if (unsure.length) { UI.deliveryMsg = { ok: false, text: `⚠️ Chagua jina sahihi kwanza (kisanduku cha njano) kwa: ${unsure.map((r) => r.name.trim()).join(", ")}` }; return rerender(); }
 
@@ -6276,6 +6328,7 @@ function renderDeliveriesPanel(store) {
     <h3 style="margin:0 0 10px">🚚 Mizigo ya Suppliers — ${store === "godown" ? "Godown" : "Dukani"} (${all.filter((d) => !d.archived).length})</h3>
     ${UI.deliveryListMsg ? `<p class="settings-msg ${UI.deliveryListMsg.ok ? "ok" : "err"}">${esc(UI.deliveryListMsg.text)}</p>` : ""}
     <input id="delivery-search-${store}" class="field field-sm" style="max-width:280px;margin-bottom:12px" placeholder="🔍 Search supplier, item or ref..." value="${esc(UI.deliverySearch || "")}" oninput="UI.deliverySearch=this.value;softRerender();">
+    ${searchProdNote(UI.deliverySearch, (STATE.deliveries || []).flatMap((d) => [d.supplier, d.ref]))}
     ${active.length === 0 ? `<p class="empty-note">${q ? "No deliveries match your search." : "No supplier deliveries yet. Tap 📥 Pokea Mzigo above to record one."}</p>` : active.map(renderDeliveryCard).join("")}
     <button class="history-toggle" onclick="UI.${openKey}=!UI.${openKey};rerender();">🗄️ History (${history.length}) ${UI[openKey] ? "▲" : "▼"}</button>
     ${UI[openKey] ? (history.length === 0 ? `<p class="empty-note">History is empty.</p>` : history.map(renderDeliveryCard).join("")) : ""}
@@ -6449,8 +6502,9 @@ function renderDispatchForm() {
       <button class="mode-btn ${f.mode === "transfer" ? "active" : ""}" onclick="setDispatchField('mode','transfer')">🔁 Send to Dukani</button>
       <button class="mode-btn ${f.mode === "customer" ? "active" : ""}" onclick="setDispatchField('mode','customer')">🧾 Sell to Customer</button>
     </div>
-    <input list="product-datalist" id="ds-item" class="field" placeholder="Type item name" value="${esc(f.itemName)}" oninput="setDispatchField('itemName',this.value)" onchange="rerender()">
-    ${f.itemName.trim() ? `<div style="font-size:10.5px;color:${matched ? "#8290a4" : "#dc2636"};margin:-4px 0 4px 2px">${matched ? `${qtyOf(matched.id)} currently in stock` : "⚠️ Not found in this store's stock"}</div>` : ""}
+    <input list="product-datalist" id="ds-item" class="field${inProducts(f.itemName) ? "" : " np-bad"}" placeholder="Type item name" value="${esc(f.itemName)}" oninput="setDispatchField('itemName',this.value);markProdField(this);const h=document.getElementById('ds-np');if(h)h.innerHTML=inProducts(this.value)?'':notInProductsMsg(this.value);" onchange="rerender()">
+    <div id="ds-np" style="font-size:10.5px;margin:-4px 0 4px 2px">${inProducts(f.itemName) ? "" : notInProductsMsg(f.itemName)}</div>
+    ${f.itemName.trim() && inProducts(f.itemName) ? `<div style="font-size:10.5px;color:${matched ? "#8290a4" : "#dc2636"};margin:-4px 0 4px 2px">${matched ? `${qtyOf(matched.id)} currently in stock` : "⚠️ Not found in this store's stock"}</div>` : ""}
     <input id="ds-qty" class="field" type="text" inputmode="numeric" placeholder="Quantity to dispatch" value="${esc(f.qty)}" oninput="this.value=sanitizeNum(this.value);setDispatchField('qty',this.value)">
     ${f.mode === "customer" ? `
       <input id="ds-dest" class="field" placeholder="Customer / place" value="${esc(f.destination)}" oninput="setDispatchField('destination',this.value)">
@@ -6474,6 +6528,7 @@ function submitDispatchStock() {
   const qty = Number(f.qty);
   if (!f.itemName.trim() || !qty || qty <= 0) return;
   if (f.mode === "customer" && !f.destination.trim()) return;
+  if (!inProducts(f.itemName)) { alert(`⛔ "${f.itemName.trim()}" haipo kwenye Products. Ongeza kwanza kwenye Products.`); return; }
   const item = STATE.stockItems.find((it) => it.name.toLowerCase() === f.itemName.trim().toLowerCase() && (it.store || "dukani") === f.store);
   if (!item) { UI.err = "That item was not found in this store's stock."; return rerender(); }
   const available = qtyOf(item.id);
