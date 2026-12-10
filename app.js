@@ -30,7 +30,7 @@ if (CONFIG_IS_SET) {
   docRef = db.collection("wadai_na_wadaiwa").doc("data");
 }
 
-const APP_VERSION = "v84";
+const APP_VERSION = "v85";
 let STATE = { posSales: [], entries: [], products: [], stockItems: [], stockMovements: [], sales: [], deliveries: [], settings: { appPassword: null, reportsPassword: "eric1234" } };
 let STATE_LOADED = false;
 let AUTH_READY = false;
@@ -5547,6 +5547,38 @@ function stockHealthPanel() {
     <button class="btn btn-primary" onclick="if(confirm('Rekebisha stock sasa? Mzigo uliopotea utarudishwa na bidhaa zilizojirudia zitaunganishwa.'))repairStock()">🛠️ Rekebisha sasa</button>
     ${msg}</div>`;
 }
+/* 📁 v85 — Low Stock na Zero Stock kama FAILI: imefungwa mwanzoni; ukifungua, bidhaa zimepangwa
+   kwenye folda za makundi (Sinoray, Kinglion…), pamoja na kutafuta. */
+function stockAlertFolder(kind, store, items, label) {
+  if (!items.length) return "";
+  const zero = kind === "zero";
+  const k = kind + store;
+  UI.saf = UI.saf || {}; const st = UI.saf[k] || (UI.saf[k] = { open: false, q: "", cats: {} });
+  const color = zero ? "var(--rust)" : "#b8862f", bg = zero ? "#ffe0e3" : "#fff7e6";
+  const words = st.q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const shown = items.filter((it) => words.every((w) => it.name.toLowerCase().includes(w)));
+  const groups = {};
+  shown.forEach((it) => { (groups[it.category || "Other"] = groups[it.category || "Other"] || []).push(it); });
+  const cats = Object.keys(groups).sort();
+  return `<div class="reminder-bar" style="background:${bg};border-color:${color};padding:0;overflow:hidden">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 12px;cursor:pointer" onclick="UI.saf['${k}'].open=!UI.saf['${k}'].open;rerender();">
+      <div class="reminder-title" style="color:${color};margin:0">📁 ${zero ? "⛔ Zero Stock" : "⚠️ Low Stock"} — ${label} (${items.length})</div>
+      <span style="color:${color};font-weight:700">${st.open ? "▲ Funga" : "▼ Fungua"}</span>
+    </div>
+    ${st.open ? `<div style="padding:0 10px 10px">
+      <input id="saf-q-${k}" type="search" autocomplete="off" class="field field-sm" style="max-width:280px;margin-bottom:8px" placeholder="🔍 Tafuta ndani ya faili hili…" value="${esc(st.q)}" oninput="UI.saf['${k}'].q=this.value;softRerender();">
+      ${cats.length ? cats.map((c) => {
+        const list = groups[c].sort((a, b) => a.name.localeCompare(b.name));
+        const open = words.length > 0 || !!st.cats[c];
+        return `<div style="border:1px solid rgba(0,0,0,.08);background:#fff;border-radius:8px;margin-bottom:6px;overflow:hidden">
+          <button class="history-toggle" style="width:100%;justify-content:space-between;padding:8px 10px;margin:0" onclick="UI.saf['${k}'].cats['${esc(c)}']=${open ? "false" : "true"};rerender();">
+            <span>📂 ${esc(c)} (${list.length})</span><span>${open ? "▲" : "▼"}</span></button>
+          ${open ? `<div class="reminder-group" style="padding:8px">${list.map((it) => `<span class="reminder-chip overdue" style="cursor:pointer" title="Historia ya bidhaa" onclick="openItemHistory('${it.id}')">${esc(it.name)}${zero ? "" : ` — ${qtyOf(it.id)} left`}</span>`).join("")}</div>` : ""}
+        </div>`;
+      }).join("") : `<p class="empty-note">Hakuna bidhaa inayolingana na "${esc(st.q)}".</p>`}
+    </div>` : ""}
+  </div>`;
+}
 function renderMainStorePage(store) {
   const label = store === "godown" ? "Godown" : "Dukani";
   const receiveOpen = UI.stockForm !== null && UI.stockForm.store === store;
@@ -5557,20 +5589,8 @@ function renderMainStorePage(store) {
   return `
   ${store === "godown" ? "" : renderAuditButton()}
   ${store === "godown" ? "" : stockHealthPanel()}
-  ${lowItems.length > 0 ? `
-  <div class="reminder-bar">
-    <div class="reminder-title">⚠️ Low Stock — ${label}</div>
-    <div class="reminder-group">
-      ${lowItems.map((it) => `<span class="reminder-chip overdue">${esc(it.name)} — ${qtyOf(it.id)} left</span>`).join("")}
-    </div>
-  </div>` : ""}
-  ${zeroItems.length > 0 ? `
-  <div class="reminder-bar" style="background:#ffe0e3;border-color:var(--rust)">
-    <div class="reminder-title" style="color:var(--rust)">⛔ Zero Stock — ${label} (${zeroItems.length})</div>
-    <div class="reminder-group">
-      ${zeroItems.map((it) => `<span class="reminder-chip overdue">${esc(it.name)}</span>`).join("")}
-    </div>
-  </div>` : ""}
+  ${stockAlertFolder("low", store, lowItems, label)}
+  ${stockAlertFolder("zero", store, zeroItems, label)}
 
   <div class="panel">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:${receiveOpen ? "0" : "10px"};flex-wrap:wrap;gap:8px">
