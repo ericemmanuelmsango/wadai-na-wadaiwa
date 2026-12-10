@@ -30,7 +30,7 @@ if (CONFIG_IS_SET) {
   docRef = db.collection("wadai_na_wadaiwa").doc("data");
 }
 
-const APP_VERSION = "v82";
+const APP_VERSION = "v83";
 let STATE = { posSales: [], entries: [], products: [], stockItems: [], stockMovements: [], sales: [], deliveries: [], settings: { appPassword: null, reportsPassword: "eric1234" } };
 let STATE_LOADED = false;
 let AUTH_READY = false;
@@ -5935,11 +5935,61 @@ function renderStockByCategory(store) {
                   ${it.lowStockLimit ?? "—"} <button class="icon-btn" onclick="UI.editingLimitId='${it.id}';rerender();">✏️</button>
                 `}
               </div>
+              ${quickReceiveBox(it)}
               </div>
             </div>`).join("")}
       </div>` : ""}
     </div>`;
   }).join("");
+}
+
+/* 📥 v83 — POKEA PALEPALE: kwenye Current Stock, bidhaa uliyoiona unaipokea hapo hapo.
+   Inahifadhiwa kama mzigo wa supplier wa kawaida (submitDelivery) — kwa hiyo inaonekana kila mahali:
+   Mizigo ya Suppliers (folda ya tarehe), ripoti ya Mizigo Iliyopokelewa kwa tarehe/bidhaa, stock, bei ya kununua (Products). */
+function quickReceiveBox(it) {
+  const q = UI.quickRcv;
+  if (!q || q.itemId !== it.id) return `<button class="btn btn-sm btn-primary" style="margin-top:6px;width:100%;background:#14a37f" onclick="openQuickReceive('${it.id}')">📥 Pokea hapa</button>`;
+  return `<div style="margin-top:6px;border:1px solid #10b981;border-radius:8px;padding:8px;background:#ecfdf5">
+    <div style="font-size:11.5px;font-weight:700;color:#065f46;margin-bottom:4px">📥 Pokea: ${esc(it.name)}</div>
+    <input id="qr-sup" list="supplier-datalist" class="field field-sm" placeholder="Supplier" value="${esc(q.supplier)}" oninput="UI.quickRcv.supplier=this.value">
+    <div style="display:flex;gap:6px">
+      <input id="qr-qty" class="field field-sm" type="text" inputmode="numeric" placeholder="Idadi" value="${esc(q.qty)}" oninput="this.value=sanitizeNum(this.value);UI.quickRcv.qty=this.value">
+      <input id="qr-price" class="field field-sm" type="text" inputmode="decimal" placeholder="Bei ya kununua" value="${esc(q.price)}" oninput="this.value=sanitizeNum(this.value);UI.quickRcv.price=this.value">
+    </div>
+    <input id="qr-date" class="field field-sm" type="date" value="${esc(q.date)}" oninput="UI.quickRcv.date=this.value">
+    ${q.msg ? `<p class="np-msg" style="font-size:11.5px;margin:2px 0 4px">${esc(q.msg)}</p>` : ""}
+    <div style="display:flex;gap:6px">
+      <button class="btn btn-sm btn-ghost" style="flex:1" onclick="UI.quickRcv=null;rerender();">Cancel</button>
+      <button class="btn btn-sm btn-primary" style="flex:1" onclick="saveQuickReceive()">💾 Hifadhi</button>
+    </div>
+  </div>`;
+}
+function openQuickReceive(itemId) {
+  const it = STATE.stockItems.find((x) => x.id === itemId); if (!it) return;
+  const bp = buyPriceOf(it);
+  UI.quickRcv = { itemId, supplier: UI.lastQuickSupplier || "", qty: "", price: bp != null ? String(Math.round(Number(bp))) : "", date: todayStr(), msg: "" };
+  rerender();
+  setTimeout(() => { const el = document.getElementById(UI.quickRcv.supplier ? "qr-qty" : "qr-sup"); if (el) el.focus(); }, 30);
+}
+function saveQuickReceive() {
+  const q = UI.quickRcv; if (!q) return;
+  const it = STATE.stockItems.find((x) => x.id === q.itemId);
+  if (!it) { UI.quickRcv = null; return rerender(); }
+  q.msg = "";
+  if (!q.supplier.trim()) { q.msg = "Andika jina la supplier."; return rerender(); }
+  if (!(Number(q.qty) > 0)) { q.msg = "Andika idadi iliyopokelewa."; return rerender(); }
+  if (!inProducts(it.name)) { q.msg = `⛔ "${it.name}" haipo kwenye Products — iongeze kwanza Products.`; return rerender(); }
+  const keepForm = UI.stockForm, keepMsg = UI.deliveryMsg, keepSearch = UI.stockSearch;
+  UI.stockForm = { store: it.store || "dukani", supplier: q.supplier.trim(), date: q.date || todayStr(), ref: "", note: "Imepokelewa kutoka Current Stock",
+    rows: [{ id: uid(), name: it.name, price: q.price, qty: q.qty, category: it.category, limit: "", simOk: true }] };
+  const before = (STATE.deliveries || []).length;
+  const _rr = window.rerender; window.rerender = () => {};
+  try { submitDelivery(false); } finally { window.rerender = _rr; }
+  const ok = (STATE.deliveries || []).length > before;
+  if (!ok) { q.msg = (UI.deliveryMsg && UI.deliveryMsg.text) || "Haikuhifadhiwa."; }
+  UI.stockForm = keepForm; UI.deliveryMsg = keepMsg; UI.stockSearch = keepSearch;
+  if (ok) { UI.lastQuickSupplier = q.supplier.trim(); UI.quickRcv = null; }
+  rerender();
 }
 
 function saveCategory(itemId) {
