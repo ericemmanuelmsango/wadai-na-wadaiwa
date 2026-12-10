@@ -30,7 +30,7 @@ if (CONFIG_IS_SET) {
   docRef = db.collection("wadai_na_wadaiwa").doc("data");
 }
 
-const APP_VERSION = "v83";
+const APP_VERSION = "v84";
 let STATE = { posSales: [], entries: [], products: [], stockItems: [], stockMovements: [], sales: [], deliveries: [], settings: { appPassword: null, reportsPassword: "eric1234" } };
 let STATE_LOADED = false;
 let AUTH_READY = false;
@@ -2940,6 +2940,7 @@ function renderProductsPage() {
     <input id="product-search-input" type="search" autocomplete="off" class="field field-sm" style="max-width:280px;margin-bottom:12px" placeholder="🔍 Search product..." value="${esc(UI.productSearch || "")}" oninput="UI.productSearch=this.value;softRerender();">
     ${renderProductsByLetter(active)}
   </div>
+  ${renderNameLinkPanel()}
   ${renderSimilarPanel()}
   ${renderZeroPanel()}
 
@@ -2981,7 +2982,7 @@ function addProduct() {
   const name = document.getElementById("pr-name").value.trim();
   const price = Number(document.getElementById("pr-price").value);
   if (!name) { UI.userMsg = { ok: false, text: "Enter a product name.", forProduct: true }; return rerender(); }
-  if (STATE.products.some((p) => !p.deleted && p.name.toLowerCase() === name.toLowerCase())) {
+  if (STATE.products.some((p) => !p.deleted && normName(p.name) === normName(name))) {
     UI.userMsg = { ok: false, text: "That product already exists.", forProduct: true }; return rerender();
   }
   const buyVal = document.getElementById("pr-buy").value;
@@ -2991,7 +2992,7 @@ function addProduct() {
   STATE.products.push({ id: uid(), name, price: price || 0, ...(buyVal ? { buyPrice: Number(buyVal) } : {}) });
   // new product received: put it straight into the chosen store's stock
   if (qty > 0) {
-    let item = storeItems(store).find((it) => it.name.toLowerCase() === name.toLowerCase());
+    let item = storeItems(store).find((it) => normName(it.name) === normName(name));
     if (!item) {
       item = { id: uid(), name, category: guessCategory(name), lowStockLimit: null, store };
       STATE.stockItems.push(item);
@@ -3491,6 +3492,7 @@ function onSaleItemChange(rowId) {
   const row = f.rows.find((r) => r.id === rowId);
   if (!row) return;
   const p = productByName(row.itemName);
+  if (p) row.itemName = p.name;   // v84: andika kama ilivyo Products
   if (p && Number(p.price) > 0 && !row.price) row.price = String(p.price);
   rerender();
 }
@@ -3523,11 +3525,11 @@ function salePickItems(f) {
 function salePickTiles(f) {
   const { list } = salePickItems(f);
   const inSale = {};
-  f.rows.forEach((r) => { const k = r.itemName.trim().toLowerCase(); if (k) inSale[k] = (inSale[k] || 0) + (Number(r.qty) || 0); });
+  f.rows.forEach((r) => { const k = normName(r.itemName); if (k) inSale[k] = (inSale[k] || 0) + (Number(r.qty) || 0); });
   const shown = list.slice(0, 400);
   const note = searchProdNote((UI.salePick || {}).q);
   return note + (shown.length ? shown.map((i) => {
-    const n = inSale[i.name.toLowerCase()] || 0;
+    const n = inSale[normName(i.name)] || 0;
     if (i.np) return `<button type="button" class="pick-tile out np-tile" onclick="pickSaleItem('${i.id}')" title="Jina hili halipo kwenye Products"><span class="pk-name">${esc(i.name)}</span><span class="pk-cat">${esc(i.cat)}</span><span class="pk-qty low">⛔ Haipo kwenye Products</span></button>`;
     return `<button type="button" class="pick-tile${i.qty <= 0 ? " out" : ""}${n ? " on" : ""}" onclick="${i.qty <= 0 ? `openItemHistory('${i.id}')` : `pickSaleItem('${i.id}')`}" title="${i.qty <= 0 ? "Bonyeza uone kwa nini ni 0" : ""}">
       ${n ? `<span class="pk-n">🛒 ${n}</span>` : ""}
@@ -3544,7 +3546,7 @@ function pickSaleItem(id) {
   const it = STATE.stockItems.find((x) => x.id === id); if (!it) return;
   if (!inProducts(it.name)) { alert(`⛔ "${it.name}" haipo kwenye Products.\n\nNenda Products uiongeze (jina lile lile), kisha urudi kuuza.`); return; }
   const k = it.name.toLowerCase();
-  let row = f.rows.find((r) => r.itemName.trim().toLowerCase() === k);
+  let row = f.rows.find((r) => normName(r.itemName) === normName(k));
   if (row) row.qty = String((Number(row.qty) || 0) + 1);
   else {
     row = f.rows.find((r) => !r.itemName.trim());
@@ -3774,7 +3776,7 @@ function submitSale() {
     // nakala ya mauzo ndani ya rekodi ya stock — mauzo yakipotea, yanarudishwa kamili (mteja, bei)
     STATE.stockMovements.push({ id: movementId, itemId: stockItem.id, type: "out", qty, destination: "Sale", date: f.date, saleId, customer: f.customer.trim(), price, buyPrice, createdAt: Date.now() });
     STATE.sales.push({
-      id: saleId, itemId: stockItem.id, itemName: stockItem.name, sellPrice: price, qty,
+      id: saleId, itemId: stockItem.id, itemName: canonName(stockItem.name), sellPrice: price, qty,
       total: price * qty, buyPrice, date: f.date || todayStr(), movementId, store: f.store, customer: f.customer.trim(), createdAt: Date.now(),
     });
   });
@@ -5011,7 +5013,7 @@ function onRowNameChange(kind, rowId, name) {
   const p = productByName(name);
   const key = kind === "owed_to_me" ? "formOwed" : "formOwe";
   const row = UI[key] && UI[key].rows.find((r) => r.id === rowId);
-  if (p && row) { row.price = String(p.price); rerender(); }
+  if (p && row) { row.name = p.name; row.price = String(p.price); rerender(); }
 }
 function addRow(kind) {
   const key = kind === "owed_to_me" ? "formOwed" : "formOwe";
@@ -5258,7 +5260,7 @@ function onChargeRowNameChange(rowId) {
   const row = f && f.rows.find((r) => r.id === rowId);
   if (!row) return;
   const p = productByName(row.name);
-  if (p && !row.price) { row.price = String(p.price); rerender(); }
+  if (p) { row.name = p.name; if (!row.price) row.price = String(p.price); rerender(); }
 }
 function addChargeRow() { UI.addChargeTo.rows.push({ id: uid(), name: "", price: "", discountPrice: "", discountPercent: "", qty: "1" }); rerender(); }
 function removeChargeRow(rowId) { UI.addChargeTo.rows = UI.addChargeTo.rows.filter((r) => r.id !== rowId); rerender(); }
@@ -5382,10 +5384,11 @@ function visibleMovements(list) { return list.filter((m) => !m.hidden); }
 let _pmap = null, _pmapRef = null, _pmapLen = -1, _imap = null, _imapRef = null, _imapLen = -1;
 function invalidateLookups() { _pmap = null; _imap = null; }
 function productByName(name) {
-  const n = (name || "").trim().toLowerCase();
+  // v84: ufunguo mmoja kila mahali — herufi kubwa/ndogo na nafasi za ziada hazijalishi
+  const n = normName(name);
   if (!_pmap || _pmapRef !== STATE.products || _pmapLen !== STATE.products.length) {
     _pmap = new Map(); _pmapRef = STATE.products; _pmapLen = STATE.products.length;
-    for (const p of STATE.products) if (!p.deleted && p.name) { const k = p.name.toLowerCase(); if (!_pmap.has(k)) _pmap.set(k, p); }
+    for (const p of STATE.products) if (!p.deleted && p.name) { const k = normName(p.name); if (!_pmap.has(k)) _pmap.set(k, p); }
   }
   return _pmap.get(n) || null;
 }
@@ -5393,9 +5396,12 @@ function productByName(name) {
 function inProducts(name) {
   const t = String(name || "").trim();
   if (!t) return true;
-  if (productByName(t)) return true;
-  const n = normName(t);
-  return STATE.products.some((p) => !p.deleted && p.name && normName(p.name) === n);
+  return !!productByName(t);
+}
+/* jina sahihi kama lilivyoandikwa kwenye Products ("chain  bm150" -> "CHAIN BM150"); lisipokuwepo, kama lilivyo */
+function canonName(name) {
+  const p = productByName(name);
+  return p ? p.name : String(name || "").trim().replace(/\s+/g, " ");
 }
 function notInProductsMsg(name) {
   return `<span class="np-msg">⛔ "${esc(String(name).trim())}" haipo kwenye Products — ongeza kwanza kwenye ukurasa wa Products, au chagua jina sahihi kwenye orodha.</span>`;
@@ -6270,13 +6276,14 @@ function onDeliveryItemChange(rowId) {
   const f = UI.stockForm;
   const r = f.rows.find((x) => x.id === rowId);
   if (!r) return;
+  if (productByName(r.name)) r.name = productByName(r.name).name;   // v84
   if (!r.price && r.name.trim()) {
     const item = storeItems(f.store).find((it) => normName(it.name) === normName(r.name));
     const bp = item ? buyPriceOf(item) : (productByName(r.name) || {}).buyPrice;
     if (bp != null && bp !== "") r.price = String(Math.round(Number(bp)));
   }
   if (!r.limit && r.name.trim()) {   // limit iliyopo tayari kwa bidhaa hii — unaweza kuibadilisha hapa
-    const it = storeItems(f.store).find((x) => x.name.toLowerCase() === r.name.trim().toLowerCase());
+    const it = storeItems(f.store).find((x) => normName(x.name) === normName(r.name));
     if (it && it.lowStockLimit != null && it.lowStockLimit !== "") r.limit = String(it.lowStockLimit);
   }
   if (f.rows[f.rows.length - 1].id === rowId && r.name.trim()) f.rows.push(newDeliveryRow()); // always keep a spare empty row
@@ -6303,7 +6310,7 @@ function submitDelivery(andPrint) {
   const date = f.date || todayStr();
   const savedRows = [];
   rows.forEach((r) => {
-    const name = r.name.trim();
+    const name = canonName(r.name);
     const qty = Number(r.qty);
     const price = r.price !== "" ? Number(r.price) : null;
     const limit = String(r.limit || "").trim() !== "" && Number(r.limit) >= 0 ? String(Number(r.limit)) : null;
@@ -6415,6 +6422,74 @@ function renderDeliveriesByDate(list, key, forceOpen) {
       ${open ? `<div style="padding:8px 8px 0">${g.map(renderDeliveryCard).join("")}</div>` : ""}
     </div>`;
   }).join("");
+}
+/* 🔗 v84 — UKAGUZI WA MAJINA: kila bidhaa kwenye Stock, Mauzo na Mizigo iunganike na jina lake la PRODUCTS.
+   1) Tofauti ya herufi/nafasi tu ("chain  bm150" vs "CHAIN BM150") -> inarekebishwa yote kwa kubofya mara moja
+      (bidhaa mbili za stoo moja zenye jina hilo hilo zinaunganishwa: stock, mauzo na mizigo vinahamia moja).
+   2) Stock isiyo na jina lolote Products -> ongeza Products, au unganisha na jina linalofanana. */
+function nameLinkScan() {
+  const fix = { stock: 0, sales: 0, dlv: 0, dup: 0 }, orphans = [];
+  const seen = {};
+  STATE.stockItems.forEach((it) => {
+    const p = productByName(it.name);
+    if (!p) { orphans.push(it); return; }
+    if (it.name !== p.name) fix.stock++;
+    const k = (it.store || "dukani") + "|" + normName(it.name);
+    if (seen[k]) fix.dup++; else seen[k] = 1;
+  });
+  STATE.sales.forEach((x) => { const p = productByName(x.itemName); if (p && x.itemName !== p.name) fix.sales++; });
+  (STATE.deliveries || []).forEach((d) => (d.rows || []).forEach((r) => { const p = productByName(r.name); if (p && r.name !== p.name) fix.dlv++; }));
+  return { fix, total: fix.stock + fix.sales + fix.dlv + fix.dup, orphans };
+}
+function fixNameLinks() {
+  const remap = new Map();
+  ["dukani", "godown"].forEach((store) => {
+    const groups = {};
+    STATE.stockItems.filter((it) => (it.store || "dukani") === store && productByName(it.name)).forEach((it) => { (groups[normName(it.name)] = groups[normName(it.name)] || []).push(it); });
+    Object.values(groups).forEach((g) => {
+      if (g.length < 2) return;
+      const keep = g.slice().sort((a, b) => qtyOf(b.id) - qtyOf(a.id))[0];
+      g.forEach((o) => { if (o.id !== keep.id) remap.set(o.id, keep.id); });
+      const lim = g.map((x) => x.lowStockLimit).find((v) => v != null && v !== "");
+      const bp = g.map((x) => x.buyPrice).find((v) => v != null && v !== "");
+      if (keep.lowStockLimit == null && lim != null) keep.lowStockLimit = lim;
+      if ((keep.buyPrice == null || keep.buyPrice === "") && bp != null) keep.buyPrice = bp;
+    });
+  });
+  STATE.stockItems = STATE.stockItems.filter((it) => !remap.has(it.id)).map((it) => { const p = productByName(it.name); return p && it.name !== p.name ? { ...it, name: p.name } : it; });
+  if (remap.size) STATE.stockMovements = STATE.stockMovements.map((m) => (remap.has(m.itemId) ? { ...m, itemId: remap.get(m.itemId) } : m));
+  STATE.sales = STATE.sales.map((x) => { const p = productByName(x.itemName); const id = remap.get(x.itemId); return (p && x.itemName !== p.name) || id ? { ...x, itemName: p ? p.name : x.itemName, itemId: id || x.itemId } : x; });
+  STATE.deliveries = (STATE.deliveries || []).map((d) => (d.rows || []).some((r) => { const p = productByName(r.name); return (p && r.name !== p.name) || remap.has(r.itemId); })
+    ? { ...d, rows: d.rows.map((r) => { const p = productByName(r.name); return { ...r, name: p ? p.name : r.name, itemId: remap.get(r.itemId) || r.itemId }; }) } : d);
+  invalidateStock(); invalidateLookups();
+  saveAtomic(["stockItems", "stockMovements", "sales", "deliveries"]);
+  UI.nameLinkMsg = "✅ Majina yote yameunganishwa na Products.";
+  rerender();
+}
+function orphanToProduct(itemId) {
+  const it = STATE.stockItems.find((x) => x.id === itemId); if (!it || productByName(it.name)) return rerender();
+  STATE.products.push({ id: uid(), name: it.name.trim().replace(/\s+/g, " "), price: 0, ...(it.buyPrice != null && it.buyPrice !== "" ? { buyPrice: Number(it.buyPrice) } : {}) });
+  invalidateLookups(); saveAtomic(["products"]);
+  UI.nameLinkMsg = `✅ "${it.name}" imeongezwa Products (weka bei ya kuuza kwenye orodha ya Products).`;
+  rerender();
+}
+function renderNameLinkPanel() {
+  const r = nameLinkScan();
+  const msg = UI.nameLinkMsg ? `<p class="settings-msg ok">${esc(UI.nameLinkMsg)}</p>` : "";
+  if (!r.total && !r.orphans.length) return `<div class="panel" style="margin-top:16px"><h3 style="margin:0 0 6px">🔗 Ukaguzi wa majina</h3>${msg}<p style="font-size:12.5px;color:#065f46;margin:0">✅ Majina yote ya Stock, Mauzo na Mizigo yameunganika sawasawa na Products.</p></div>`;
+  return `<div class="panel" style="margin-top:16px;border:2px solid #f59e0b">
+    <h3 style="margin:0 0 6px">🔗 Ukaguzi wa majina — yaunganike na Products</h3>${msg}
+    ${r.total ? `<div style="background:#fffbeb;border-radius:8px;padding:8px 10px;font-size:12.5px;margin-bottom:10px">
+      Majina <b>${r.total}</b> yameandikwa tofauti kidogo na Products (herufi kubwa/ndogo au nafasi):
+      Stock ${r.fix.stock} · Mauzo ${r.fix.sales} · Mizigo ${r.fix.dlv}${r.fix.dup ? ` · bidhaa ${r.fix.dup} zimejirudia kwenye stoo moja (zitaunganishwa)` : ""}.
+      <div style="margin-top:6px"><button class="btn btn-sm btn-primary" onclick="fixNameLinks()">🔗 Rekebisha yote kwa jina la Products</button></div></div>` : ""}
+    ${r.orphans.length ? `<div style="font-size:12.5px;margin-bottom:6px"><b>⛔ Stock ${r.orphans.length} haina jina Products:</b></div>
+      ${r.orphans.slice(0, 60).map((it) => { const g = similarGroup(it.name).filter((e) => productByName(e.name) && normName(e.name) !== normName(it.name)); return `<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center;border-top:1px solid var(--line);padding:6px 0;font-size:12.5px">
+        <span><b>${esc(it.name)}</b> <span style="color:#8290a4">· ${(it.store || "dukani") === "godown" ? "Godown" : "Dukani"} · ${qtyOf(it.id)} in stock</span></span>
+        <span style="display:flex;gap:6px;flex-wrap:wrap">${g.slice(0, 2).map((e) => `<button class="btn btn-sm btn-ghost" onclick="mergeSimilarNames(${esc(JSON.stringify(productByName(e.name).name))}, ${esc(JSON.stringify([it.name]))})">🔗 Ni "${esc(productByName(e.name).name)}"</button>`).join("")}
+          <button class="btn btn-sm btn-ghost" onclick="orphanToProduct('${it.id}')">➕ Ongeza Products</button></span></div>`; }).join("")}
+      ${r.orphans.length > 60 ? `<p class="empty-note">…na mengine ${r.orphans.length - 60}</p>` : ""}` : ""}
+  </div>`;
 }
 // ⏳ / ✅ — je, kumbukumbu hii imefika cloud (vifaa vyote vinaiona)?
 function syncBadge(pending) {
@@ -6577,14 +6652,14 @@ function startDispatchStock(store) {
 }
 function renderDispatchForm() {
   const f = UI.dispatchForm;
-  const matched = STATE.stockItems.find((it) => it.name.toLowerCase() === f.itemName.trim().toLowerCase() && (it.store || "dukani") === f.store);
+  const matched = STATE.stockItems.find((it) => normName(it.name) === normName(f.itemName) && (it.store || "dukani") === f.store);
   return `
   <div class="entry-form" style="margin-top:12px">
     <div class="mode-toggle">
       <button class="mode-btn ${f.mode === "transfer" ? "active" : ""}" onclick="setDispatchField('mode','transfer')">🔁 Send to Dukani</button>
       <button class="mode-btn ${f.mode === "customer" ? "active" : ""}" onclick="setDispatchField('mode','customer')">🧾 Sell to Customer</button>
     </div>
-    <input list="product-datalist" id="ds-item" class="field${inProducts(f.itemName) ? "" : " np-bad"}" placeholder="Type item name" value="${esc(f.itemName)}" oninput="setDispatchField('itemName',this.value);markProdField(this);const h=document.getElementById('ds-np');if(h)h.innerHTML=inProducts(this.value)?'':notInProductsMsg(this.value);" onchange="rerender()">
+    <input list="product-datalist" id="ds-item" class="field${inProducts(f.itemName) ? "" : " np-bad"}" placeholder="Type item name" value="${esc(f.itemName)}" oninput="setDispatchField('itemName',this.value);markProdField(this);const h=document.getElementById('ds-np');if(h)h.innerHTML=inProducts(this.value)?'':notInProductsMsg(this.value);" onchange="if(productByName(this.value))UI.dispatchForm.itemName=productByName(this.value).name;rerender()">
     <div id="ds-np" style="font-size:10.5px;margin:-4px 0 4px 2px">${inProducts(f.itemName) ? "" : notInProductsMsg(f.itemName)}</div>
     ${f.itemName.trim() && inProducts(f.itemName) ? `<div style="font-size:10.5px;color:${matched ? "#8290a4" : "#dc2636"};margin:-4px 0 4px 2px">${matched ? `${qtyOf(matched.id)} currently in stock` : "⚠️ Not found in this store's stock"}</div>` : ""}
     <input id="ds-qty" class="field" type="text" inputmode="numeric" placeholder="Quantity to dispatch" value="${esc(f.qty)}" oninput="this.value=sanitizeNum(this.value);setDispatchField('qty',this.value)">
@@ -6611,7 +6686,7 @@ function submitDispatchStock() {
   if (!f.itemName.trim() || !qty || qty <= 0) return;
   if (f.mode === "customer" && !f.destination.trim()) return;
   if (!inProducts(f.itemName)) { alert(`⛔ "${f.itemName.trim()}" haipo kwenye Products. Ongeza kwanza kwenye Products.`); return; }
-  const item = STATE.stockItems.find((it) => it.name.toLowerCase() === f.itemName.trim().toLowerCase() && (it.store || "dukani") === f.store);
+  const item = STATE.stockItems.find((it) => normName(it.name) === normName(f.itemName) && (it.store || "dukani") === f.store);
   if (!item) { UI.err = "That item was not found in this store's stock."; return rerender(); }
   const available = qtyOf(item.id);
   if (qty > available) { UI.err = "Not enough stock available for that quantity."; return rerender(); }
@@ -6619,7 +6694,7 @@ function submitDispatchStock() {
 
   if (f.mode === "transfer") {
     STATE.stockMovements.push({ id: uid(), itemId: item.id, type: "out", qty, destination: "Dukani (transfer)", date });
-    let target = STATE.stockItems.find((it) => it.name.toLowerCase() === item.name.toLowerCase() && (it.store || "dukani") === "dukani");
+    let target = STATE.stockItems.find((it) => normName(it.name) === normName(item.name) && (it.store || "dukani") === "dukani");
     if (!target) {
       target = { id: uid(), name: item.name, category: item.category, lowStockLimit: item.lowStockLimit, store: "dukani" };
       STATE.stockItems.push(target);
