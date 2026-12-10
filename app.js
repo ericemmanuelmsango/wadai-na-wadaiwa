@@ -30,7 +30,7 @@ if (CONFIG_IS_SET) {
   docRef = db.collection("wadai_na_wadaiwa").doc("data");
 }
 
-const APP_VERSION = "v81";
+const APP_VERSION = "v82";
 let STATE = { posSales: [], entries: [], products: [], stockItems: [], stockMovements: [], sales: [], deliveries: [], settings: { appPassword: null, reportsPassword: "eric1234" } };
 let STATE_LOADED = false;
 let AUTH_READY = false;
@@ -6329,10 +6329,42 @@ function renderDeliveriesPanel(store) {
     ${UI.deliveryListMsg ? `<p class="settings-msg ${UI.deliveryListMsg.ok ? "ok" : "err"}">${esc(UI.deliveryListMsg.text)}</p>` : ""}
     <input id="delivery-search-${store}" class="field field-sm" style="max-width:280px;margin-bottom:12px" placeholder="🔍 Search supplier, item or ref..." value="${esc(UI.deliverySearch || "")}" oninput="UI.deliverySearch=this.value;softRerender();">
     ${searchProdNote(UI.deliverySearch, (STATE.deliveries || []).flatMap((d) => [d.supplier, d.ref]))}
-    ${active.length === 0 ? `<p class="empty-note">${q ? "No deliveries match your search." : "No supplier deliveries yet. Tap 📥 Pokea Mzigo above to record one."}</p>` : active.map(renderDeliveryCard).join("")}
+    ${active.length === 0 ? `<p class="empty-note">${q ? "No deliveries match your search." : "No supplier deliveries yet. Tap 📥 Pokea Mzigo above to record one."}</p>` : renderDeliveriesByDate(active, "dlvDays" + store, !!q)}
     <button class="history-toggle" onclick="UI.${openKey}=!UI.${openKey};rerender();">🗄️ History (${history.length}) ${UI[openKey] ? "▲" : "▼"}</button>
-    ${UI[openKey] ? (history.length === 0 ? `<p class="empty-note">History is empty.</p>` : history.map(renderDeliveryCard).join("")) : ""}
+    ${UI[openKey] ? (history.length === 0 ? `<p class="empty-note">History is empty.</p>` : renderDeliveriesByDate(history, "dlvHistDays" + store, !!q)) : ""}
   </div>`;
+}
+/* v82: mizigo ya suppliers kwa FOLDA ZA TAREHE — kila tarehe: idadi ya mizigo, suppliers na jumla.
+   Tarehe ya karibuni iko wazi; ukitafuta, folda zote zinazolingana zinafunguka. */
+function deliveryDayLabel(ds) {
+  const d = new Date(ds + "T12:00:00");
+  if (isNaN(d)) return ds || "—";
+  const t = todayStr(), y = new Date(Date.now() - 864e5).toISOString().slice(0, 10);
+  const days = ["Jumapili", "Jumatatu", "Jumanne", "Jumatano", "Alhamisi", "Ijumaa", "Jumamosi"];
+  const mons = ["Jan", "Feb", "Mac", "Apr", "Mei", "Jun", "Jul", "Ago", "Sep", "Okt", "Nov", "Des"];
+  const base = `${days[d.getDay()]}, ${d.getDate()} ${mons[d.getMonth()]} ${d.getFullYear()}`;
+  return ds === t ? "Leo · " + base : ds === y ? "Jana · " + base : base;
+}
+function renderDeliveriesByDate(list, key, forceOpen) {
+  const groups = {};
+  list.forEach((d) => { (groups[d.date || "—"] = groups[d.date || "—"] || []).push(d); });
+  const dates = Object.keys(groups).sort((a, b) => (a < b ? 1 : -1));
+  if (!UI[key]) UI[key] = {};
+  return dates.map((ds, i) => {
+    const g = groups[ds];
+    const st = UI[key][ds];
+    const open = forceOpen || (st == null ? i === 0 : st);
+    const total = g.reduce((a, d) => a + (Number(d.total) || 0), 0);
+    const sups = [...new Set(g.map((d) => d.supplier))];
+    return `<div style="border:1px solid var(--line);border-radius:10px;margin-bottom:10px;overflow:hidden">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 12px;background:#eef2ff;cursor:pointer" onclick="UI['${key}']['${ds}']=!${open};rerender();">
+        <div><strong style="font-size:13.5px">📅 ${esc(deliveryDayLabel(ds))}</strong>
+          <div style="font-size:11px;color:#64748b">Mizigo ${g.length} · ${esc(sups.slice(0, 4).join(", "))}${sups.length > 4 ? ` +${sups.length - 4}` : ""}</div></div>
+        <div style="display:flex;align-items:center;gap:6px"><strong style="color:var(--green)">${fmt(total)}</strong><span style="color:#8290a4">${open ? "▲" : "▼"}</span></div>
+      </div>
+      ${open ? `<div style="padding:8px 8px 0">${g.map(renderDeliveryCard).join("")}</div>` : ""}
+    </div>`;
+  }).join("");
 }
 // ⏳ / ✅ — je, kumbukumbu hii imefika cloud (vifaa vyote vinaiona)?
 function syncBadge(pending) {
