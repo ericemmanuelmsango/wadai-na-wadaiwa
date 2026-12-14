@@ -30,7 +30,7 @@ if (CONFIG_IS_SET) {
   docRef = db.collection("wadai_na_wadaiwa").doc("data");
 }
 
-const APP_VERSION = "v86";
+const APP_VERSION = "v87";
 let STATE = { posSales: [], entries: [], products: [], stockItems: [], stockMovements: [], sales: [], deliveries: [], settings: { appPassword: null, reportsPassword: "eric1234" } };
 let STATE_LOADED = false;
 let AUTH_READY = false;
@@ -6287,7 +6287,7 @@ function renderReceiveForm() {
           ${f.rows.length > 1 ? `<button class="icon-btn" title="Remove row" onclick="removeDeliveryRow('${r.id}')">🗑️</button>` : `<span></span>`}
         </div>
         <div id="drh-${r.id}" style="font-size:10.5px;color:#8290a4;margin:-4px 0 6px 2px">${deliveryRowHint(f, r)}</div>
-        ${deliverySimBox(r)}`).join("")}
+        `).join("")}
       <button class="add-row-btn" onclick="addDeliveryRow()">＋ Add Item</button>
       <div class="grand-total-row"><span>Grand Total (<span id="gc-delivery">${count}</span> items)</span><span id="gt-delivery">${fmt(total)}</span></div>
     </div>
@@ -6360,8 +6360,7 @@ function submitDelivery(andPrint) {
   if (halfFilled.length) { UI.deliveryMsg = { ok: false, text: "Some rows are incomplete — every item needs a name and a quantity (or clear the row)." }; return rerender(); }
   const notProd = f.rows.filter((r) => r.name.trim() && !inProducts(r.name));
   if (notProd.length) { UI.deliveryMsg = { ok: false, text: `⛔ Haipo kwenye Products: ${notProd.map((r) => r.name.trim()).join(", ")}. Ongeza kwanza kwenye Products (au tumia "Add Product" na uweke stock moja kwa moja), kisha upokee.` }; return rerender(); }
-  const unsure = rows.filter((r) => !r.simOk && similarGroup(r.name).length > 1);
-  if (unsure.length) { UI.deliveryMsg = { ok: false, text: `⚠️ Chagua jina sahihi kwanza (kisanduku cha njano) kwa: ${unsure.map((r) => r.name.trim()).join(", ")}` }; return rerender(); }
+  // v87: kisanduku cha "Bidhaa hizi zinafanana" kimeondolewa — hakizuii tena kuhifadhi
 
   const deliveryId = uid();
   const date = f.date || todayStr();
