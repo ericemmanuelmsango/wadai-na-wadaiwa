@@ -30,7 +30,7 @@ if (CONFIG_IS_SET) {
   docRef = db.collection("wadai_na_wadaiwa").doc("data");
 }
 
-const APP_VERSION = "v87";
+const APP_VERSION = "v88";
 let STATE = { posSales: [], entries: [], products: [], stockItems: [], stockMovements: [], sales: [], deliveries: [], settings: { appPassword: null, reportsPassword: "eric1234" } };
 let STATE_LOADED = false;
 let AUTH_READY = false;
@@ -6291,7 +6291,7 @@ function renderReceiveForm() {
       <button class="add-row-btn" onclick="addDeliveryRow()">＋ Add Item</button>
       <div class="grand-total-row"><span>Grand Total (<span id="gc-delivery">${count}</span> items)</span><span id="gt-delivery">${fmt(total)}</span></div>
     </div>
-    <input id="dl-note" class="field" placeholder="Note (optional)" value="${esc(f.note)}" oninput="setDeliveryField('note',this.value)">
+    <input id="dl-note" class="field" placeholder="💬 Comment (si lazima)" value="${esc(f.note)}" oninput="setDeliveryField('note',this.value)">
     <p style="font-size:11px;color:#6b7280;margin:2px 0">💡 The buying price you enter becomes the item's buying price everywhere (Products, stock and sales), so profit/loss is calculated automatically.</p>
     ${UI.deliveryMsg ? `<p class="settings-msg ${UI.deliveryMsg.ok ? "ok" : "err"}">${esc(UI.deliveryMsg.text)}</p>` : ""}
     <div class="form-actions">
@@ -6442,9 +6442,9 @@ function renderDeliveriesPanel(store) {
     ${UI.deliveryListMsg ? `<p class="settings-msg ${UI.deliveryListMsg.ok ? "ok" : "err"}">${esc(UI.deliveryListMsg.text)}</p>` : ""}
     <input id="delivery-search-${store}" class="field field-sm" style="max-width:280px;margin-bottom:12px" placeholder="🔍 Search supplier, item or ref..." value="${esc(UI.deliverySearch || "")}" oninput="UI.deliverySearch=this.value;softRerender();">
     ${searchProdNote(UI.deliverySearch, (STATE.deliveries || []).flatMap((d) => [d.supplier, d.ref]))}
-    ${active.length === 0 ? `<p class="empty-note">${q ? "No deliveries match your search." : "No supplier deliveries yet. Tap 📥 Pokea Mzigo above to record one."}</p>` : renderDeliveriesByDate(active, "dlvDays" + store, !!q)}
+    ${active.length === 0 ? `<p class="empty-note">${q ? "No deliveries match your search." : "No supplier deliveries yet. Tap 📥 Pokea Mzigo above to record one."}</p>` : renderDeliveriesByMonth(active, "dlvDays" + store, !!q)}
     <button class="history-toggle" onclick="UI.${openKey}=!UI.${openKey};rerender();">🗄️ History (${history.length}) ${UI[openKey] ? "▲" : "▼"}</button>
-    ${UI[openKey] ? (history.length === 0 ? `<p class="empty-note">History is empty.</p>` : renderDeliveriesByDate(history, "dlvHistDays" + store, !!q)) : ""}
+    ${UI[openKey] ? (history.length === 0 ? `<p class="empty-note">History is empty.</p>` : renderDeliveriesByMonth(history, "dlvHistDays" + store, !!q)) : ""}
   </div>`;
 }
 /* v82: mizigo ya suppliers kwa FOLDA ZA TAREHE — kila tarehe: idadi ya mizigo, suppliers na jumla.
@@ -6457,6 +6457,36 @@ function deliveryDayLabel(ds) {
   const mons = ["Jan", "Feb", "Mac", "Apr", "Mei", "Jun", "Jul", "Ago", "Sep", "Okt", "Nov", "Des"];
   const base = `${days[d.getDay()]}, ${d.getDate()} ${mons[d.getMonth()]} ${d.getFullYear()}`;
   return ds === t ? "Leo · " + base : ds === y ? "Jana · " + base : base;
+}
+/* v88: folda za MWEZI — ndani yake folda za tarehe. Mwezi wa karibuni uko wazi. */
+const DLV_MONTHS = ["Januari", "Februari", "Machi", "Aprili", "Mei", "Juni", "Julai", "Agosti", "Septemba", "Oktoba", "Novemba", "Desemba"];
+function deliveryMonthLabel(mk) {
+  const [y, m] = String(mk).split("-").map(Number);
+  if (!y || !m) return mk || "—";
+  return (mk === todayStr().slice(0, 7) ? "Mwezi huu · " : "") + DLV_MONTHS[m - 1] + " " + y;
+}
+function renderDeliveriesByMonth(list, key, forceOpen) {
+  const months = {};
+  list.forEach((d) => { const mk = (d.date || "—").slice(0, 7); (months[mk] = months[mk] || []).push(d); });
+  const keys = Object.keys(months).sort((a, b) => (a < b ? 1 : -1));
+  const mKey = key + "Months";
+  if (!UI[mKey]) UI[mKey] = {};
+  return keys.map((mk, i) => {
+    const g = months[mk];
+    const st = UI[mKey][mk];
+    const open = forceOpen || (st == null ? i === 0 : st);
+    const total = g.reduce((a, d) => a + (Number(d.total) || 0), 0);
+    const days = new Set(g.map((d) => d.date)).size;
+    const comments = g.filter((d) => (d.note || "").trim()).length;
+    return `<div style="border:2px solid #c7d2fe;border-radius:12px;margin-bottom:12px;overflow:hidden">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:11px 12px;background:#e0e7ff;cursor:pointer" onclick="UI['${mKey}']['${mk}']=!${open};rerender();">
+        <div><strong style="font-size:14.5px">🗓️ ${esc(deliveryMonthLabel(mk))}</strong>
+          <div style="font-size:11px;color:#475569">Siku ${days} · Mizigo ${g.length}${comments ? ` · 💬 ${comments}` : ""}</div></div>
+        <div style="display:flex;align-items:center;gap:6px"><strong style="color:var(--green);font-size:14px">${fmt(total)}</strong><span style="color:#64748b">${open ? "▲" : "▼"}</span></div>
+      </div>
+      ${open ? `<div style="padding:10px 10px 0">${renderDeliveriesByDate(g, key, forceOpen)}</div>` : ""}
+    </div>`;
+  }).join("");
 }
 function renderDeliveriesByDate(list, key, forceOpen) {
   const groups = {};
@@ -6472,7 +6502,7 @@ function renderDeliveriesByDate(list, key, forceOpen) {
     return `<div style="border:1px solid var(--line);border-radius:10px;margin-bottom:10px;overflow:hidden">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 12px;background:#eef2ff;cursor:pointer" onclick="UI['${key}']['${ds}']=!${open};rerender();">
         <div><strong style="font-size:13.5px">📅 ${esc(deliveryDayLabel(ds))}</strong>
-          <div style="font-size:11px;color:#64748b">Mizigo ${g.length} · ${esc(sups.slice(0, 4).join(", "))}${sups.length > 4 ? ` +${sups.length - 4}` : ""}</div></div>
+          <div style="font-size:11px;color:#64748b">Mizigo ${g.length} · ${esc(sups.slice(0, 4).join(", "))}${sups.length > 4 ? ` +${sups.length - 4}` : ""}${g.some((d) => (d.note || "").trim()) ? ` · 💬 ${g.filter((d) => (d.note || "").trim()).length}` : ""}</div></div>
         <div style="display:flex;align-items:center;gap:6px"><strong style="color:var(--green)">${fmt(total)}</strong><span style="color:#8290a4">${open ? "▲" : "▼"}</span></div>
       </div>
       ${open ? `<div style="padding:8px 8px 0">${g.map(renderDeliveryCard).join("")}</div>` : ""}
@@ -6562,6 +6592,7 @@ function renderDeliveryCard(d) {
       <div>
         <strong style="font-size:13px">🚚 ${esc(d.supplier)}</strong> ${syncBadge(isDeliveryPending(d.id))}
         <div style="font-size:11px;color:#8290a4">${d.date}${d.ref ? ` · Ref ${esc(d.ref)}` : ""} · ${d.rows.length} item(s)${d.archived ? " · in history" : ""}</div>
+        ${d.note && !open ? `<div style="font-size:11.5px;color:#334155;margin-top:3px">💬 ${esc(d.note.length > 70 ? d.note.slice(0, 70) + "…" : d.note)}</div>` : ""}
       </div>
       <div style="display:flex;align-items:center;gap:6px">
         <strong style="color:var(--green)">${fmt(d.total)}</strong>
@@ -6585,7 +6616,14 @@ function renderDeliveryCard(d) {
         </tr>`).join("")}
       </tbody>
     </table>
-    ${d.note ? `<p style="font-size:11.5px;color:#6b7280;padding:0 12px">📝 ${esc(d.note)}</p>` : ""}
+    <div style="padding:8px 12px 0">
+      <label style="font-size:11.5px;color:#475569;font-weight:600">💬 Comment <span style="font-weight:400;color:#8290a4">(si lazima)</span></label>
+      <textarea id="dlv-cm-${d.id}" class="field" rows="2" style="width:100%;margin:4px 0 6px;font-size:12.5px;resize:vertical" placeholder="Andika comment kuhusu mzigo huu…" oninput="(UI.dlvCm=UI.dlvCm||{})['${d.id}']=this.value">${esc(UI.dlvCm && UI.dlvCm[d.id] != null ? UI.dlvCm[d.id] : d.note || "")}</textarea>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <button class="btn btn-sm btn-primary" onclick="saveDeliveryComment('${d.id}')">💾 Hifadhi comment</button>
+        ${d.note ? `<button class="btn btn-sm btn-ghost" onclick="saveDeliveryComment('${d.id}', true)">✖ Futa comment</button>` : ""}
+      </div>
+    </div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;padding:8px 12px 12px">
       <button class="btn btn-sm btn-ghost" onclick="UI.grnId='${d.id}';rerender();">🖨️ Print</button>
       ${d.archived
@@ -6594,6 +6632,15 @@ function renderDeliveryCard(d) {
       <button class="btn btn-sm btn-ghost" style="color:#dc2636" onclick="UI.deleteDeliveryId='${d.id}';rerender();">🗑️ Delete</button>
     </div>` : ""}
   </div>`;
+}
+function saveDeliveryComment(id, clear) {
+  const el = document.getElementById("dlv-cm-" + id);
+  const note = clear ? "" : String(el ? el.value : "").trim();
+  STATE.deliveries = STATE.deliveries.map((d) => (d.id === id ? { ...d, note } : d));
+  if (UI.dlvCm) delete UI.dlvCm[id];
+  saveDeliveries();
+  UI.deliveryListMsg = { ok: true, text: clear ? "✖ Comment imefutwa." : note ? "💬 Comment imehifadhiwa." : "Comment iko wazi." };
+  rerender();
 }
 function archiveDelivery(id, toHistory) {
   STATE.deliveries = STATE.deliveries.map((d) => (d.id === id ? { ...d, archived: toHistory, archivedDate: toHistory ? todayStr() : null } : d));
@@ -6676,7 +6723,7 @@ function renderGrnModal() {
         </table>
         <div class="receipt-total-row"><span>Total Quantity</span><span>${d.rows.reduce((s, r) => s + r.qty, 0)}</span></div>
         <div class="receipt-total-row"><span>Grand Total</span><span>${fmt(d.total)}</span></div>
-        ${d.note ? `<p style="font-size:11.5px;margin-top:8px">Note: ${esc(d.note)}</p>` : ""}
+        ${d.note ? `<p style="font-size:11.5px;margin-top:8px">Comment: ${esc(d.note)}</p>` : ""}
         <div style="display:flex;justify-content:space-between;margin-top:40px;gap:20px">
           <div style="flex:1;text-align:center">
             <div style="border-top:1px solid #172033;margin-top:30px;padding-top:4px;font-size:11.5px">Received by (Signature)</div>
