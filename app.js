@@ -30,7 +30,7 @@ if (CONFIG_IS_SET) {
   docRef = db.collection("wadai_na_wadaiwa").doc("data");
 }
 
-const APP_VERSION = "v89";
+const APP_VERSION = "v90";
 let STATE = { posSales: [], entries: [], products: [], stockItems: [], stockMovements: [], sales: [], deliveries: [], settings: { appPassword: null, reportsPassword: "eric1234" } };
 let STATE_LOADED = false;
 let AUTH_READY = false;
@@ -7846,4 +7846,113 @@ function offlineBlocked() {
   setInterval(tryAuto, 5000);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) { check(); tryAuto(); } });
   window.__eeUpdate = { check, tryAuto, reloadNow, state: () => ({ mine, newVer }) };
+})();
+
+/* =====================================================================
+   ⚡ v90 — KIPIMA KASI + ONYO LA TAB NYINGI
+   Inapima ndani ya kifaa hiki: kuchora ukurasa, kupokea data za cloud, kuhifadhi (mtandao),
+   na kazi ndefu za browser. Kitufe ⚡ (chini kushoto) kinaonyesha kipi kinachelewa.
+   Tab zaidi ya moja za mfumo zikiwa wazi → onyo (zinashindana na cloud na kufanya mfumo mzito).
+   ===================================================================== */
+(function () {
+  const LOG = [], MAX = 40, AGG = { render: [], cloud: [], save: [], long: [] };
+  const push = (kind, ms, extra) => {
+    ms = Math.round(ms);
+    const a = AGG[kind]; a.push(ms); if (a.length > 30) a.shift();
+    if (kind === "long" || ms >= (kind === "save" ? 2500 : 250)) { LOG.unshift({ t: Date.now(), kind, ms, page: UI.page, extra: extra || "" }); if (LOG.length > MAX) LOG.pop(); }
+    paintBtn();
+  };
+  const wrapSync = (name, kind) => {
+    const f = window[name]; if (typeof f !== "function") return;
+    window[name] = function () { const t = performance.now(); try { return f.apply(this, arguments); } finally { push(kind, performance.now() - t); } };
+  };
+  wrapSync("render", "render");
+  wrapSync("applyCloudData", "cloud");
+  const mf = window.mergeFlush;
+  if (typeof mf === "function") window.mergeFlush = function () {
+    const busy = typeof _flushP !== "undefined" && _flushP;
+    const t = performance.now(), p = mf.apply(this, arguments);
+    if (!busy && p && typeof p.then === "function" && typeof _flushP !== "undefined" && _flushP) p.then(() => push("save", performance.now() - t), () => push("save", performance.now() - t, "imeshindwa"));
+    return p;
+  };
+  try { new PerformanceObserver((l) => l.getEntries().forEach((e) => { if (e.duration >= 200) push("long", e.duration); })).observe({ entryTypes: ["longtask"] }); } catch (e) {}
+
+  // ---------- tab nyingi ----------
+  const TAB = Math.random().toString(36).slice(2), tabs = new Map();
+  let ch = null;
+  try { ch = new BroadcastChannel("ee-wadai-tabs"); } catch (e) {}
+  const ping = () => { if (ch) try { ch.postMessage({ id: TAB, t: Date.now() }); } catch (e) {} };
+  if (ch) ch.onmessage = (e) => { const d = e.data || {}; if (d.bye) tabs.delete(d.id); else if (d.id && d.id !== TAB) { const isNew = !tabs.has(d.id); tabs.set(d.id, Date.now()); if (isNew) ping(); } paintTabs(); };
+  window.addEventListener("pagehide", () => { if (ch) try { ch.postMessage({ id: TAB, bye: true }); } catch (e) {} });
+  const otherTabs = () => { const now = Date.now(); for (const [k, v] of tabs) if (now - v > 12000) tabs.delete(k); return tabs.size; };
+  setInterval(() => { ping(); paintTabs(); }, 4000); ping();
+  function paintTabs() {
+    const n = otherTabs();
+    let b = document.getElementById("ee-tabs-bar");
+    if (!n) { if (b) b.remove(); return; }
+    if (!b) { b = document.createElement("div"); b.id = "ee-tabs-bar"; b.className = "no-print"; b.style.cssText = "position:fixed;top:0;left:0;right:0;z-index:99998;background:#b91c1c;color:#fff;font:600 13px system-ui;padding:8px 12px;text-align:center;box-shadow:0 2px 8px rgba(0,0,0,.3)"; document.body.appendChild(b); }
+    const txt = `⚠️ Mfumo umefunguliwa kwenye TAB ${n + 1} za browser hii. Zinashindana na cloud na kufanya mfumo uwe mzito — FUNGA tab nyingine, baki na hii moja tu.`;
+    if (b.dataset.t !== txt) { b.dataset.t = txt; b.textContent = txt; }
+  }
+
+  // ---------- kitufe ⚡ na jopo ----------
+  const avg = (a) => (a.length ? Math.round(a.reduce((x, y) => x + y, 0) / a.length) : null);
+  const mx = (a) => (a.length ? Math.max(...a) : null);
+  function verdict() {
+    const out = [], r = avg(AGG.render), c = avg(AGG.cloud), s = avg(AGG.save), longN = AGG.long.filter((x) => x >= 500).length;
+    if (otherTabs()) out.push(["bad", `Tab ${otherTabs() + 1} za mfumo ziko wazi — funga nyingine.`]);
+    if (s != null && s >= 4000) out.push(["bad", `Kuhifadhi kwenye cloud kunachukua sekunde ${(s / 1000).toFixed(1)} kwa wastani — INTERNET ni polepole.`]);
+    else if (s != null && s >= 2000) out.push(["warn", `Kuhifadhi kunachukua sekunde ${(s / 1000).toFixed(1)} — internet si nzuri sana.`]);
+    if (r != null && r >= 300) out.push(["bad", `Kuchora ukurasa kunachukua ${r} ms — PC/browser inachelewa (funga programu na tab nyingine, au restart browser).`]);
+    if (c != null && c >= 400) out.push(["warn", `Kupanga data za cloud kunachukua ${c} ms.`]);
+    if (longN >= 3) out.push(["bad", `Browser imekwama mara ${longN} (zaidi ya nusu sekunde kila mara).`]);
+    if (!out.length) out.push(["ok", "Hakuna kinachochelewa kwa sasa ✅"]);
+    return out;
+  }
+  function paintBtn() {
+    let b = document.getElementById("ee-speed-btn");
+    if (!b) {
+      if (!document.body) return;
+      b = document.createElement("button"); b.id = "ee-speed-btn"; b.className = "no-print"; b.title = "Kipima kasi cha mfumo";
+      b.style.cssText = "position:fixed;left:10px;bottom:10px;z-index:99990;border:0;border-radius:18px;padding:5px 10px;font:700 12px system-ui;color:#fff;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.25)";
+      b.onclick = () => { UI.speedOpen = !UI.speedOpen; paintPanel(); };
+      document.body.appendChild(b);
+    }
+    const v = verdict(), worst = v.some((x) => x[0] === "bad") ? "bad" : v.some((x) => x[0] === "warn") ? "warn" : "ok";
+    const bg = { ok: "#059669", warn: "#d97706", bad: "#dc2626" }[worst];
+    const label = { ok: "⚡ Chap", warn: "⚡ Kidogo polepole", bad: "🐢 Polepole" }[worst];
+    if (b.dataset.l !== label) { b.dataset.l = label; b.textContent = label; b.style.background = bg; }
+    if (UI.speedOpen) paintPanel();
+  }
+  let _pp = 0;
+  function paintPanel() {
+    let p = document.getElementById("ee-speed-panel");
+    if (!UI.speedOpen) { if (p) p.remove(); return; }
+    if (Date.now() - _pp < 700 && p) return; _pp = Date.now();
+    if (!p) { p = document.createElement("div"); p.id = "ee-speed-panel"; p.className = "no-print"; p.style.cssText = "position:fixed;left:10px;bottom:48px;z-index:99991;width:min(420px,calc(100vw - 20px));max-height:70vh;overflow:auto;background:#fff;color:#111;border:2px solid #0b1b30;border-radius:12px;padding:10px 12px;font:12.5px system-ui;box-shadow:0 8px 24px rgba(0,0,0,.3)"; document.body.appendChild(p); }
+    const n = navigator.connection || {}, mem = performance.memory;
+    const row = (k, v) => `<tr><td style="padding:2px 0;color:#475569">${k}</td><td style="text-align:right;font-weight:700">${v}</td></tr>`;
+    const f = (a, unit) => (a.length ? `${avg(a)}${unit} wastani · ${mx(a)}${unit} juu` : "bado haijapimwa");
+    const color = { ok: "#059669", warn: "#b45309", bad: "#dc2626" };
+    const KN = { render: "Kuchora", cloud: "Data za cloud", save: "Kuhifadhi", long: "Browser imekwama" };
+    p.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px"><b style="font-size:14px">⚡ Kasi ya mfumo — kifaa hiki</b><button onclick="UI.speedOpen=false;document.getElementById('ee-speed-panel').remove()" style="border:0;background:none;font-size:16px;cursor:pointer">✖</button></div>
+      ${verdict().map((x) => `<div style="color:${color[x[0]]};font-weight:700;margin:3px 0">• ${esc(x[1])}</div>`).join("")}
+      <table style="width:100%;margin-top:6px;border-collapse:collapse"><tbody>
+        ${row("Kuchora ukurasa", f(AGG.render, " ms"))}
+        ${row("Kupanga data za cloud", f(AGG.cloud, " ms"))}
+        ${row("Kuhifadhi kwenye cloud", AGG.save.length ? `${(avg(AGG.save) / 1000).toFixed(1)}s wastani · ${(mx(AGG.save) / 1000).toFixed(1)}s juu` : "bado hujahifadhi")}
+        ${row("Browser kukwama (>0.2s)", AGG.long.length + " mara")}
+        ${row("Tab za mfumo zilizo wazi", otherTabs() + 1)}
+        ${row("Internet (browser inavyokadiria)", n.effectiveType ? `${n.effectiveType}${n.downlink ? " · " + n.downlink + " Mbps" : ""}${n.rtt ? " · " + n.rtt + " ms" : ""}` : "haijulikani")}
+        ${row("PC: cores / RAM", `${navigator.hardwareConcurrency || "?"} / ${navigator.deviceMemory ? navigator.deviceMemory + " GB" : "?"}`)}
+        ${mem ? row("Memory ya mfumo", Math.round(mem.usedJSHeapSize / 1048576) + " MB") : ""}
+        ${row("Data: bidhaa / stock / mauzo", `${STATE.products.length} / ${STATE.stockItems.length} / ${STATE.sales.length}`)}
+        ${row("Idadi za stock / POS", `${STATE.stockMovements.length} / ${(STATE.posSales || []).length}`)}
+        ${row("Toleo", APP_VERSION)}
+      </tbody></table>
+      <div style="margin-top:8px;font-weight:700">Vilivyochelewa karibuni:</div>
+      ${LOG.length ? `<div style="max-height:160px;overflow:auto">${LOG.slice(0, 15).map((x) => `<div style="border-bottom:1px solid #e5e7eb;padding:2px 0">${new Date(x.t).toLocaleTimeString()} · ${KN[x.kind]} · <b>${x.kind === "save" ? (x.ms / 1000).toFixed(1) + "s" : x.ms + " ms"}</b> · ${esc(x.page || "")} ${esc(x.extra)}</div>`).join("")}</div>` : `<div style="color:#059669">Hakuna 👍</div>`}
+      <div style="margin-top:8px;font-size:11px;color:#64748b">Ikiwa polepole: piga screenshot ya jopo hili umtumie Claude.</div>`;
+  }
+  setInterval(paintBtn, 3000); setTimeout(paintBtn, 1500);
 })();
