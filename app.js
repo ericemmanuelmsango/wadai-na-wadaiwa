@@ -30,7 +30,7 @@ if (CONFIG_IS_SET) {
   docRef = db.collection("wadai_na_wadaiwa").doc("data");
 }
 
-const APP_VERSION = "v88";
+const APP_VERSION = "v89";
 let STATE = { posSales: [], entries: [], products: [], stockItems: [], stockMovements: [], sales: [], deliveries: [], settings: { appPassword: null, reportsPassword: "eric1234" } };
 let STATE_LOADED = false;
 let AUTH_READY = false;
@@ -5962,6 +5962,7 @@ function renderStockByCategory(store) {
                 `}
               </div>
               ${quickReceiveBox(it)}
+              <button class="btn btn-sm btn-ghost" style="margin-top:6px;width:100%;color:#dc2636;border-color:#fca5a5" title="Futa bidhaa hii mazima" onclick="deleteStockItemFull('${it.id}')">🗑️ Futa</button>
               </div>
             </div>`).join("")}
       </div>` : ""}
@@ -6015,6 +6016,31 @@ function saveQuickReceive() {
   if (!ok) { q.msg = (UI.deliveryMsg && UI.deliveryMsg.text) || "Haikuhifadhiwa."; }
   UI.stockForm = keepForm; UI.deliveryMsg = keepMsg; UI.stockSearch = keepSearch;
   if (ok) { UI.lastQuickSupplier = q.supplier.trim(); UI.quickRcv = null; }
+  rerender();
+}
+
+/* 🗑️ v89 — FUTA PALEPALE kwenye Current Stock: inauliza kwanza (Futa au la), kisha inafuta bidhaa MAZIMA —
+   Products, Dukani, Godown, stock yake na picha. Mauzo ya zamani yanabaki kama yalivyo. Haiwezi kurudishwa. */
+function deleteStockItemFull(itemId) {
+  const it = STATE.stockItems.find((x) => x.id === itemId); if (!it) return;
+  const key = simKey(it.name);
+  const ids = STATE.stockItems.filter((x) => x.id === itemId || (key && simKey(x.name) === key)).map((x) => x.id);
+  const idSet = new Set(ids);
+  const dQ = STATE.stockItems.filter((x) => idSet.has(x.id) && (x.store || "dukani") !== "godown").reduce((a, x) => a + qtyOf(x.id), 0);
+  const gQ = STATE.stockItems.filter((x) => idSet.has(x.id) && x.store === "godown").reduce((a, x) => a + qtyOf(x.id), 0);
+  const inProd = STATE.products.some((p) => key && simKey(p.name) === key);
+  if (!confirm(`Futa "${it.name}" MAZIMA?\n\nStock iliyopo sasa: Dukani ${dQ} · Godown ${gQ}\n\n✔ Inaondoka: ${inProd ? "Products, " : ""}Dukani, Godown na picha yake\n✔ Mauzo ya zamani yanabaki kama yalivyo\n\nHaiwezi kurudishwa. Bonyeza OK kufuta, au Cancel kuacha.`)) return;
+  if (inProd) STATE.products = STATE.products.filter((p) => simKey(p.name) !== key);
+  STATE.stockItems = STATE.stockItems.filter((x) => !idSet.has(x.id));
+  STATE.stockMovements = STATE.stockMovements.filter((m) => !idSet.has(m.itemId));
+  // kumbukumbu za mizigo zinabaki (historia), ila hazielekezi tena kwenye bidhaa iliyofutwa — ukaguzi hautairudisha
+  STATE.deliveries = (STATE.deliveries || []).map((d) => (d.rows || []).some((r) => idSet.has(r.itemId)) ? { ...d, rows: d.rows.map((r) => (idSet.has(r.itemId) ? { ...r, itemId: null, movementId: null } : r)) } : d);
+  if (UI.quickRcv && idSet.has(UI.quickRcv.itemId)) UI.quickRcv = null;
+  if (idSet.has(UI.editQtyId)) UI.editQtyId = null;
+  invalidateStock(); invalidateLookups();
+  saveAtomic((inProd ? ["products"] : []).concat(["stockItems", "stockMovements", "deliveries"]));
+  try { if (photoOf(it.name) && colRef) colRef.doc(imgDocId(it.name)).delete().catch(onSaveError); } catch (e) {}
+  eeToast(`✅ "${it.name}" imefutwa mazima.`);
   rerender();
 }
 
