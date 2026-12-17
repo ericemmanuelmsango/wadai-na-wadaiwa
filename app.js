@@ -51,6 +51,8 @@ let UI = {
   addChargeTo: null,
   editingChargeId: null,
   financialsUnlocked: false,
+  mizigoUnlocked: false,
+  mizigoPwError: null,
   finPasswordInput: "",
   finPasswordError: null,
   stockForm: null,
@@ -1015,7 +1017,7 @@ function renderShell() {
 /* Update a number on screen without redrawing the whole page (keeps typing fast). */
 function setText(id, text) { const el = document.getElementById(id); if (el) el.textContent = text; }
 
-function setPage(p) { if (UI.page !== p) { UI.search = ""; UI.stockSearch = ""; UI.deliverySearch = ""; } UI.page = p; UI.receiptEntryId = null; rerender(); }
+function setPage(p) { if (UI.page !== p) { UI.search = ""; UI.stockSearch = ""; UI.deliverySearch = ""; relockSections(); } UI.page = p; UI.receiptEntryId = null; rerender(); }
 function clearSearch() { UI.search = ""; rerender(); }
 
 function safeRenderPage(page) {
@@ -1066,6 +1068,32 @@ function unlockFinancials() {
   } else {
     UI.finPasswordError = "Incorrect password.";
   }
+  rerender();
+}
+/* 🔒 v123 — Mapokezi ya Mizigo na Reports zinaomba passcode KILA ukiingia: ukihama ukurasa
+   au ukitoka nje ya app (kurudi), zinajifunga tena. */
+function relockSections() {
+  UI.financialsUnlocked = false; UI.finPasswordInput = ""; UI.finPasswordError = null;
+  UI.mizigoUnlocked = false; UI.mizigoPwError = null;
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden" && (UI.financialsUnlocked || UI.mizigoUnlocked)) { relockSections(); try { rerender(); } catch (e) {} }
+});
+function guardMizigo(title, renderFn) {
+  if (UI.mizigoUnlocked) return renderFn();
+  return `<div class="panel no-print" style="margin-top:16px">
+    <h3 style="margin:0 0 6px">🔒 ${title}</h3>
+    <p style="font-size:12.5px;color:#6b7280;margin:0 0 8px">Weka passcode kuangalia mapokezi ya mizigo.</p>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+      <input class="field field-sm mizigo-pw" type="password" placeholder="Passcode" style="max-width:200px" onkeydown="if(event.key==='Enter')unlockMizigo(this.value)">
+      <button class="btn btn-sm btn-primary" onclick="unlockMizigo(this.parentNode.querySelector('.mizigo-pw').value)">Fungua</button>
+    </div>
+    ${UI.mizigoPwError ? `<p class="settings-msg err">${esc(UI.mizigoPwError)}</p>` : ""}
+  </div>`;
+}
+function unlockMizigo(pw) {
+  if (pw === (STATE.settings.reportsPassword || "eric1234")) { UI.mizigoUnlocked = true; UI.mizigoPwError = null; }
+  else UI.mizigoPwError = "Passcode si sahihi.";
   rerender();
 }
 
@@ -5692,6 +5720,7 @@ function rcvTitle() {
   return { where, when };
 }
 function renderReceivedPage(embedStore) {
+  if (!UI.mizigoUnlocked) return embedStore ? "" : guardMizigo("Mzigo Uliopokelewa", () => "");
   const f = rcvState();
   // ndani ya Dukani / Godown: kila ukiingia ukurasa, inaanza na stoo ya ukurasa huo
   if (embedStore && f.page !== embedStore) { f.page = embedStore; f.store = embedStore; f.sel = {}; }
@@ -6455,6 +6484,7 @@ function renderPosSalesPanel(store) {
 
 /* ---------- supplier deliveries list + history ---------- */
 function renderDeliveriesPanel(store) {
+  if (!UI.mizigoUnlocked) return guardMizigo("Mizigo ya Suppliers — " + (store === "godown" ? "Godown" : "Dukani"), () => "");
   const all = (STATE.deliveries || []).filter((d) => d.store === store);
   const q = (UI.deliverySearch || "").trim().toLowerCase();
   const match = (d) => !q || d.supplier.toLowerCase().includes(q) || (d.ref || "").toLowerCase().includes(q) || d.rows.some((r) => r.name.toLowerCase().includes(q));
@@ -6508,7 +6538,7 @@ function renderDeliveriesByMonth(list, key, forceOpen) {
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:11px 12px;background:#e0e7ff;cursor:pointer" onclick="UI['${mKey}']['${mk}']=!${open};rerender();">
         <div><strong style="font-size:14.5px">🗓️ ${esc(deliveryMonthLabel(mk))}</strong>
           <div style="font-size:11px;color:#475569">Siku ${days} · Mizigo ${g.length}${comments ? ` · 💬 ${comments}` : ""}</div></div>
-        <div style="display:flex;align-items:center;gap:6px"><strong style="color:var(--green);font-size:14px">${fmt(total)}</strong><span style="color:#64748b">${open ? "▲" : "▼"}</span></div>
+        <div style="display:flex;align-items:center;gap:6px"><span style="color:#64748b">${open ? "▲" : "▼"}</span></div>
       </div>
       ${open ? `<div style="padding:10px 10px 0">${renderDeliveriesByDate(g, key, forceOpen)}</div>` : ""}
     </div>`;
@@ -6529,7 +6559,7 @@ function renderDeliveriesByDate(list, key, forceOpen) {
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 12px;background:#eef2ff;cursor:pointer" onclick="UI['${key}']['${ds}']=!${open};rerender();">
         <div><strong style="font-size:13.5px">📅 ${esc(deliveryDayLabel(ds))}</strong>
           <div style="font-size:11px;color:#64748b">Mizigo ${g.length} · ${esc(sups.slice(0, 4).join(", "))}${sups.length > 4 ? ` +${sups.length - 4}` : ""}${g.some((d) => (d.note || "").trim()) ? ` · 💬 ${g.filter((d) => (d.note || "").trim()).length}` : ""}</div></div>
-        <div style="display:flex;align-items:center;gap:6px"><strong style="color:var(--green)">${fmt(total)}</strong><span style="color:#8290a4">${open ? "▲" : "▼"}</span></div>
+        <div style="display:flex;align-items:center;gap:6px"><span style="color:#8290a4">${open ? "▲" : "▼"}</span></div>
       </div>
       ${open ? `<div style="padding:8px 8px 0">${g.map(renderDeliveryCard).join("")}</div>` : ""}
     </div>`;
