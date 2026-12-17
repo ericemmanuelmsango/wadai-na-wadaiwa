@@ -30,7 +30,7 @@ if (CONFIG_IS_SET) {
   docRef = db.collection("wadai_na_wadaiwa").doc("data");
 }
 
-const APP_VERSION = "v90";
+const APP_VERSION = (() => { try { const m = (document.currentScript && document.currentScript.src || "").match(/\?v=(\d+)/); return m ? "v" + m[1] : "v125"; } catch (e) { return "v125"; } })();
 let STATE = { posSales: [], entries: [], products: [], stockItems: [], stockMovements: [], sales: [], deliveries: [], settings: { appPassword: null, reportsPassword: "eric1234" } };
 let STATE_LOADED = false;
 let AUTH_READY = false;
