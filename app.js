@@ -1075,9 +1075,27 @@ function unlockFinancials() {
 function relockSections() {
   UI.financialsUnlocked = false; UI.finPasswordInput = ""; UI.finPasswordError = null;
   UI.mizigoUnlocked = false; UI.mizigoPwError = null;
+  UI.salesListUnlocked = false; UI.salesPwError = null;
+}
+/* 🔒 v126 — orodha ya mauzo (Sales) inaonekana tu kwa password "sale" (herufi ndogo). Kuuza hakuzuiliwi. */
+const SALES_LIST_PW = "sale";
+function salesLockBox() {
+  return `<div style="padding:6px 0 4px">
+    <p style="font-size:12.5px;color:#6b7280;margin:0 0 8px">🔒 Weka password kuona mauzo yaliyofanyika.</p>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+      <input class="field field-sm sales-pw" type="password" autocomplete="off" placeholder="Password" style="max-width:200px" onkeydown="if(event.key==='Enter')unlockSalesList(this.value)">
+      <button class="btn btn-sm btn-primary" onclick="unlockSalesList(this.parentNode.querySelector('.sales-pw').value)">Fungua</button>
+    </div>
+    ${UI.salesPwError ? `<p class="settings-msg err">${esc(UI.salesPwError)}</p>` : ""}
+  </div>`;
+}
+function unlockSalesList(pw) {
+  if (String(pw || "") === SALES_LIST_PW) { UI.salesListUnlocked = true; UI.salesPwError = null; }
+  else UI.salesPwError = "Password si sahihi.";
+  rerender();
 }
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "hidden" && (UI.financialsUnlocked || UI.mizigoUnlocked)) { relockSections(); try { rerender(); } catch (e) {} }
+  if (document.visibilityState === "hidden" && (UI.financialsUnlocked || UI.mizigoUnlocked || UI.salesListUnlocked)) { relockSections(); try { rerender(); } catch (e) {} }
 });
 function guardMizigo(title, renderFn) {
   if (UI.mizigoUnlocked) return renderFn();
@@ -3655,8 +3673,9 @@ function renderSalesPage() {
         <button class="mode-btn ${UI.salesView === "customer" ? "active" : ""}" onclick="UI.salesView='customer';rerender();">👤 By Customer</button>
       </div>
     </div>
-    ${UI.salesView === "customer" ? `<input id="cust-search-input" type="search" autocomplete="off" class="field field-sm" style="max-width:280px;margin-bottom:12px" placeholder="🔍 Tafuta mteja…" value="${esc(UI.custSearch || "")}" oninput="UI.custSearch=this.value;softRerender();">` : ""}
-    ${(UI.salesView === "day" ? (
+    ${!UI.salesListUnlocked ? salesLockBox() : ""}
+    ${!UI.salesListUnlocked ? "" : UI.salesView === "customer" ? `<input id="cust-search-input" type="search" autocomplete="off" class="field field-sm" style="max-width:280px;margin-bottom:12px" placeholder="🔍 Tafuta mteja…" value="${esc(UI.custSearch || "")}" oninput="UI.custSearch=this.value;softRerender();">` : ""}
+    ${!UI.salesListUnlocked ? "" : (UI.salesView === "day" ? (
       days.length === 0 ? `<p class="empty-note">No sales recorded yet.</p>` : (window.__files = [], days.slice(0, UI.salesDaysShown || 10).map((day, dn) => {
         const list = salesByDay[day];
         // FOLDA YA SIKU: wateja wote wa tarehe hii, kila mteja faili lake
