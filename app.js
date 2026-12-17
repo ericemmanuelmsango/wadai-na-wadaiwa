@@ -7097,6 +7097,10 @@ setTimeout(() => {
       <button id="rasimu-del" style="background:transparent;color:#fca5a5;border:1px solid #fca5a5;border-radius:8px;padding:6px 12px;cursor:pointer">Futa rasimu</button>`;
     document.body.appendChild(b);
     document.getElementById("rasimu-ok").onclick = () => b.remove();
+    // v124: kibao kinajifunga chenyewe ukihama ukurasa au baada ya sekunde 15 (rasimu inabaki)
+    const startPage = UI.page;
+    const iv = setInterval(() => { if (!document.body.contains(b)) return clearInterval(iv); if (UI.page !== startPage) { b.remove(); clearInterval(iv); } }, 400);
+    setTimeout(() => { if (document.body.contains(b)) b.remove(); }, 15000);
     document.getElementById("rasimu-del").onclick = () => {
       if (!confirm("Futa kazi hii iliyorudishwa? Haitarudi tena.")) return;
       for (const k of FORMS) UI[k] = null;
