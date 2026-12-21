@@ -30,7 +30,7 @@ if (CONFIG_IS_SET) {
   docRef = db.collection("wadai_na_wadaiwa").doc("data");
 }
 
-const APP_VERSION = (() => { try { const m = (document.currentScript && document.currentScript.src || "").match(/\?v=(\d+)/); return m ? "v" + m[1] : "v128"; } catch (e) { return "v128"; } })();
+const APP_VERSION = (() => { try { const m = (document.currentScript && document.currentScript.src || "").match(/\?v=(\d+)/); return m ? "v" + m[1] : "v129"; } catch (e) { return "v129"; } })();
 let STATE = { posSales: [], entries: [], products: [], stockItems: [], stockMovements: [], sales: [], deliveries: [], settings: { appPassword: null, reportsPassword: "eric1234" } };
 let STATE_LOADED = false;
 let AUTH_READY = false;
@@ -774,7 +774,7 @@ const EE_LITE = (() => {
   st.textContent = "body.lite *,body.lite *::before,body.lite *::after{transition:none!important;animation:none!important;box-shadow:none!important;text-shadow:none!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;filter:none!important;scroll-behavior:auto!important}body.lite .panel,body.lite .card{contain:content}";
   document.head.appendChild(st);
 })();
-function setLiteMode(on) { try { localStorage.setItem("ee_lite", on ? "1" : "0"); } catch (e) {} try { window.__rasimuSave && window.__rasimuSave(); } catch (e) {} location.reload(); }
+function setLiteMode(on) { try { localStorage.setItem("ee_lite", on ? "1" : "0"); } catch (e) {} try { window.__rasimuSave && window.__rasimuSave(); } catch (e) {} try { sessionStorage.setItem("ee_rasimu_auto", "1"); } catch (e) {} window.__eeReloading = true; location.reload(); }
 function paintSyncOnly() {
   const b = document.querySelector('button.logout-btn[title^="Sync status"]');
   if (b) { const t = document.createElement("div"); t.innerHTML = syncPill(); if (b.outerHTML !== t.firstElementChild.outerHTML) b.replaceWith(t.firstElementChild); }
@@ -7129,14 +7129,14 @@ setTimeout(() => {
   const dirty = () => FORMS.some((k) => !/^editing/.test(k) && has(UI[k]));
   function save() {
     try {
-      if (!dirty()) { localStorage.removeItem(KEY); return; }
+      if (!dirty()) { if (!held) localStorage.removeItem(KEY); return; }
       const d = { _ts: Date.now() };
       for (const k of FORMS) if (UI[k] != null) d[k] = UI[k];
       for (const k of CTX) d["_" + k] = UI[k];
       localStorage.setItem(KEY, JSON.stringify(d));
     } catch (e) {}
   }
-  let t = null;
+  let t = null, held = null;   // v129: rasimu inayosubiri uamuzi wako (haiwekwi kwenye fomu yenyewe)
   const later = () => { clearTimeout(t); t = setTimeout(save, 300); };
   function banner(ts) {
     const old = document.getElementById("rasimu-bar"); if (old) old.remove();
@@ -7160,14 +7160,35 @@ setTimeout(() => {
       b.remove(); rerender();
     };
   }
+  function apply(d) {
+    for (const k of FORMS) if (d[k] != null) UI[k] = d[k];
+    for (const k of CTX) if (d["_" + k] !== undefined) UI[k] = d["_" + k];
+  }
+  // v129: rasimu HAIRUDI YENYEWE tena (ilikuwa ikiongeza vitu na bei kwenye fomu bila wewe kuandika).
+  // Inarudi yenyewe TU pale tab hii hii ilipojireload yenyewe (toleo jipya / kitufe cha Reload).
+  // Vinginevyo inakuuliza: Rudisha au Futa.
+  function ask(d) {
+    held = d;
+    const old = document.getElementById("rasimu-bar"); if (old) old.remove();
+    const b = document.createElement("div");
+    b.id = "rasimu-bar";
+    b.style.cssText = "position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:9999;max-width:92vw;background:#111827;color:#fff;border:1px solid #c9a24a;border-radius:12px;padding:10px 12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;font:14px system-ui,sans-serif";
+    const when = new Date(d._ts).toLocaleString("sw-TZ", { hour: "2-digit", minute: "2-digit", day: "2-digit", month: "short" });
+    b.innerHTML = `<span>📝 Kuna kazi ambayo haikuhifadhiwa (${when}). Unataka kuirudisha?</span>
+      <button id="rasimu-yes" style="background:#c9a24a;color:#111;border:0;border-radius:8px;padding:6px 12px;font-weight:600;cursor:pointer">Rudisha</button>
+      <button id="rasimu-no" style="background:transparent;color:#fca5a5;border:1px solid #fca5a5;border-radius:8px;padding:6px 12px;cursor:pointer">Futa</button>`;
+    document.body.appendChild(b);
+    document.getElementById("rasimu-yes").onclick = () => { b.remove(); const h = held; held = null; if (h) { apply(h); rerender(); } };
+    document.getElementById("rasimu-no").onclick = () => { b.remove(); held = null; try { localStorage.removeItem(KEY); } catch (e) {} save(); };
+  }
   function restore() {
     try {
+      let auto = false; try { auto = sessionStorage.getItem("ee_rasimu_auto") === "1"; sessionStorage.removeItem("ee_rasimu_auto"); } catch (e) {}
       const raw = localStorage.getItem(KEY); if (!raw) return;
       const d = JSON.parse(raw);
       if (!d._ts || Date.now() - d._ts > 3 * 86400000) { localStorage.removeItem(KEY); return; }
-      for (const k of FORMS) if (d[k] != null) UI[k] = d[k];
-      for (const k of CTX) if (d["_" + k] !== undefined) UI[k] = d["_" + k];
-      rerender(); banner(d._ts);
+      if (!auto) return ask(d);
+      apply(d); rerender(); banner(d._ts);
     } catch (e) {}
   }
   // kila mabadiliko ya skrini na kila herufi inayoandikwa -> hifadhi
@@ -7907,6 +7928,7 @@ function offlineBlocked() {
     if (eeOffline()) { eeToast("📵 Hakuna mtandao — subiri mtandao urudi kabla ya kureload.", true); return; }
     if (manual && busySending()) { eeToast("⏳ Data bado zinatumwa cloud — subiri sekunde chache, kisha jaribu tena.", true); mergeFlush(); return; }
     try { window.__rasimuSave && window.__rasimuSave(); } catch (e) {}
+    try { sessionStorage.setItem("ee_rasimu_auto", "1"); } catch (e) {}
     window.__eeReloading = true;
     location.replace(location.pathname + "?v=" + Date.now() + location.hash);
   }
@@ -7973,7 +7995,7 @@ function offlineBlocked() {
   function goSleep() {
     if (sleeping || window.__eeReloading) return;
     sleeping = true;
-    try { window.__rasimuSave && window.__rasimuSave(); } catch (e) {}
+    // v129: tab inayolala HAIANDIKI rasimu (ingeweza kuingiza vitu vyake vya zamani kwenye tab hai)
     try { if (ch) ch.postMessage({ id: TAB, bye: true }); } catch (e) {}
     const busy = () => { try { return !!_flushP || Object.keys(MERGE_PENDING).some((f) => mergeHasPending(f)); } catch (e) { return false; } };
     try { if (busy()) mergeFlush(); } catch (e) {}
