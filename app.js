@@ -30,7 +30,7 @@ if (CONFIG_IS_SET) {
   docRef = db.collection("wadai_na_wadaiwa").doc("data");
 }
 
-const APP_VERSION = (() => { try { const m = (document.currentScript && document.currentScript.src || "").match(/\?v=(\d+)/); return m ? "v" + m[1] : "v127"; } catch (e) { return "v127"; } })();
+const APP_VERSION = (() => { try { const m = (document.currentScript && document.currentScript.src || "").match(/\?v=(\d+)/); return m ? "v" + m[1] : "v128"; } catch (e) { return "v128"; } })();
 let STATE = { posSales: [], entries: [], products: [], stockItems: [], stockMovements: [], sales: [], deliveries: [], settings: { appPassword: null, reportsPassword: "eric1234" } };
 let STATE_LOADED = false;
 let AUTH_READY = false;
@@ -261,7 +261,10 @@ function afterCloudUpdate() {
   const wasLoaded = STATE_LOADED;
   STATE_LOADED = true;
   if (wasLoaded) checkAlertsForNotification();
-  rerender();
+  if (!wasLoaded) { rerender(); return; }
+  // v128: mabadiliko mengi ya cloud yakifika kwa mfululizo → chora mara MOJA tu
+  clearTimeout(afterCloudUpdate._t);
+  afterCloudUpdate._t = setTimeout(rerender, EE_LITE ? 400 : 150);
 }
 /* ---------- ONE-TIME: clear the product list (owner's request, 2026-10-15) ----------
    Runs once, on the first device that loads fresh data from the server; a flag in
@@ -401,6 +404,13 @@ function startSplitListener() {
     if (!changes || Object.keys(_DOCS).length !== snap.size) {
       Object.keys(_DOCS).forEach((k) => { delete _DOCS[k]; delete _DOC_KB[k]; });
       snap.forEach((d) => { _DOCS[d.id] = d.data(); _DOC_KB[d.id] = -1; });
+    }
+    // v128: badiliko la hali tu (cache→cloud, "inahifadhi"→"imefika") bila data mpya → usijenge wala kuchora upya kila kitu
+    if (changes && !changes.length && STATE_LOADED && Object.keys(_DOCS).length === snap.size) {
+      UI.sync = { fromCache: snap.metadata.fromCache, pending: snap.metadata.hasPendingWrites, at: new Date() };
+      if (!snap.metadata.fromCache && !window.__mergeFlushed) { window.__mergeFlushed = true; mergeFlush(); }
+      paintSyncOnly();
+      return;
     }
     DEV.load(_DOCS);
     // badiliko la "vifaa" tu (kila dakika 3) → usijenge data zote upya
@@ -747,6 +757,28 @@ function toggleTheme() {
   document.documentElement.setAttribute("data-theme", next);
   try { localStorage.setItem("ee_theme", next); } catch (e) {}
   rerender();
+}
+/* ---------- v128: HALI NYEPESI (tablet/simu dhaifu) ----------
+   Inajiwasha yenyewe kwenye kifaa chenye nguvu ndogo. Inazima vivuli, michoro ya kusogea
+   na kazi za pembeni zisizo za lazima. Inaweza kuwashwa/kuzimwa kwenye Settings. */
+const EE_LITE = (() => {
+  try { const v = localStorage.getItem("ee_lite"); if (v === "1") return true; if (v === "0") return false; } catch (e) {}
+  const cores = navigator.hardwareConcurrency || 4, mem = navigator.deviceMemory || 4;
+  return cores <= 4 || mem <= 3 || /Android(?!.*Mobile)|Tablet|iPad/i.test(navigator.userAgent);
+})();
+(function applyLite() {
+  if (!EE_LITE) return;
+  if (!document.body) return setTimeout(applyLite, 50);
+  document.body.classList.add("lite");
+  const st = document.createElement("style");
+  st.textContent = "body.lite *,body.lite *::before,body.lite *::after{transition:none!important;animation:none!important;box-shadow:none!important;text-shadow:none!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;filter:none!important;scroll-behavior:auto!important}body.lite .panel,body.lite .card{contain:content}";
+  document.head.appendChild(st);
+})();
+function setLiteMode(on) { try { localStorage.setItem("ee_lite", on ? "1" : "0"); } catch (e) {} try { window.__rasimuSave && window.__rasimuSave(); } catch (e) {} location.reload(); }
+function paintSyncOnly() {
+  const b = document.querySelector('button.logout-btn[title^="Sync status"]');
+  if (b) { const t = document.createElement("div"); t.innerHTML = syncPill(); if (b.outerHTML !== t.firstElementChild.outerHTML) b.replaceWith(t.firstElementChild); }
+  if (UI.page === "settings") softRerender(300);
 }
 function syncPill() {
   const s = UI.sync;
@@ -4804,6 +4836,7 @@ function renderSettings() {
     <p style="font-size:12px;color:#6b7280">Open this page on BOTH devices. Every line below must be the same. If not, read the tip at the bottom.</p>
     <table class="recent-table" style="width:100%;font-size:12.5px"><tbody>
       <tr><td>App version</td><td style="text-align:right"><strong>${APP_VERSION}</strong></td></tr>
+      <tr><td>⚡ Hali nyepesi (kifaa dhaifu)</td><td style="text-align:right"><strong>${EE_LITE ? "IMEWASHWA" : "Imezimwa"}</strong> <button class="btn" style="padding:3px 10px;font-size:12px" onclick="setLiteMode(${EE_LITE ? "false" : "true"})">${EE_LITE ? "Zima" : "Washa"}</button></td></tr>
       <tr><td>Website address</td><td style="text-align:right;word-break:break-all"><strong>${esc(location.host + location.pathname)}</strong></td></tr>
       <tr><td>Database</td><td style="text-align:right"><strong>${esc(firebaseConfig.projectId)}</strong></td></tr>
       <tr><td>Connection</td><td style="text-align:right"><strong>${!s ? "Connecting…" : s.fromCache ? "🔴 Offline — showing copy saved on this device" : s.pending ? "🟡 Saving…" : "🟢 Live with cloud"}</strong></td></tr>
