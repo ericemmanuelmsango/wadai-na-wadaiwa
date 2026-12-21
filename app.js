@@ -30,7 +30,7 @@ if (CONFIG_IS_SET) {
   docRef = db.collection("wadai_na_wadaiwa").doc("data");
 }
 
-const APP_VERSION = (() => { try { const m = (document.currentScript && document.currentScript.src || "").match(/\?v=(\d+)/); return m ? "v" + m[1] : "v125"; } catch (e) { return "v125"; } })();
+const APP_VERSION = (() => { try { const m = (document.currentScript && document.currentScript.src || "").match(/\?v=(\d+)/); return m ? "v" + m[1] : "v127"; } catch (e) { return "v127"; } })();
 let STATE = { posSales: [], entries: [], products: [], stockItems: [], stockMovements: [], sales: [], deliveries: [], settings: { appPassword: null, reportsPassword: "eric1234" } };
 let STATE_LOADED = false;
 let AUTH_READY = false;
@@ -7930,21 +7930,47 @@ function offlineBlocked() {
   };
   try { new PerformanceObserver((l) => l.getEntries().forEach((e) => { if (e.duration >= 200) push("long", e.duration); })).observe({ entryTypes: ["longtask"] }); } catch (e) {}
 
-  // ---------- tab nyingi ----------
-  const TAB = Math.random().toString(36).slice(2), tabs = new Map();
-  let ch = null;
+  // ---------- tab nyingi (v127: TAB MOJA TU inafanya kazi) ----------
+  // Tab mpya ikifunguliwa, tab za zamani zinahifadhi rasimu, zinasubiri data zifike cloud,
+  // kisha zinalala (lala.html) — hazigusi cloud tena. Kwa hiyo kuna tab moja tu hai.
+  const TAB = Math.random().toString(36).slice(2), BORN = Date.now() + Math.random(), tabs = new Map();
+  let ch = null, sleeping = false;
   try { ch = new BroadcastChannel("ee-wadai-tabs"); } catch (e) {}
-  const ping = () => { if (ch) try { ch.postMessage({ id: TAB, t: Date.now() }); } catch (e) {} };
-  if (ch) ch.onmessage = (e) => { const d = e.data || {}; if (d.bye) tabs.delete(d.id); else if (d.id && d.id !== TAB) { const isNew = !tabs.has(d.id); tabs.set(d.id, Date.now()); if (isNew) ping(); } paintTabs(); };
+  const ping = () => { if (ch && !sleeping) try { ch.postMessage({ id: TAB, t: Date.now(), born: BORN }); } catch (e) {} };
+  function goSleep() {
+    if (sleeping || window.__eeReloading) return;
+    sleeping = true;
+    try { window.__rasimuSave && window.__rasimuSave(); } catch (e) {}
+    try { if (ch) ch.postMessage({ id: TAB, bye: true }); } catch (e) {}
+    const busy = () => { try { return !!_flushP || Object.keys(MERGE_PENDING).some((f) => mergeHasPending(f)); } catch (e) { return false; } };
+    try { if (busy()) mergeFlush(); } catch (e) {}
+    const t0 = Date.now();
+    (function wait() {
+      // data ambazo hazijafika zimehifadhiwa kwenye kifaa (ee_pending) — tab hai itazimalizia
+      if (busy() && !eeOffline() && Date.now() - t0 < 15000) return setTimeout(wait, 500);
+      window.__eeReloading = true;
+      location.replace("lala.html" + location.hash);
+    })();
+  }
+  if (ch) ch.onmessage = (e) => {
+    const d = e.data || {};
+    if (sleeping) return;
+    if (d.bye) tabs.delete(d.id);
+    else if (d.id && d.id !== TAB) {
+      if (d.born && d.born > BORN) return goSleep();          // kuna tab mpya zaidi — hii inalala
+      const isNew = !tabs.has(d.id); tabs.set(d.id, Date.now()); if (isNew) ping();
+    }
+    paintTabs();
+  };
   window.addEventListener("pagehide", () => { if (ch) try { ch.postMessage({ id: TAB, bye: true }); } catch (e) {} });
   const otherTabs = () => { const now = Date.now(); for (const [k, v] of tabs) if (now - v > 12000) tabs.delete(k); return tabs.size; };
   setInterval(() => { ping(); paintTabs(); }, 4000); ping();
   function paintTabs() {
-    const n = otherTabs();
+    const n = sleeping ? 0 : otherTabs();
     let b = document.getElementById("ee-tabs-bar");
     if (!n) { if (b) b.remove(); return; }
-    if (!b) { b = document.createElement("div"); b.id = "ee-tabs-bar"; b.className = "no-print"; b.style.cssText = "position:fixed;top:0;left:0;right:0;z-index:99998;background:#b91c1c;color:#fff;font:600 13px system-ui;padding:8px 12px;text-align:center;box-shadow:0 2px 8px rgba(0,0,0,.3)"; document.body.appendChild(b); }
-    const txt = `⚠️ Mfumo umefunguliwa kwenye TAB ${n + 1} za browser hii. Zinashindana na cloud na kufanya mfumo uwe mzito — FUNGA tab nyingine, baki na hii moja tu.`;
+    if (!b) { b = document.createElement("div"); b.id = "ee-tabs-bar"; b.className = "no-print"; b.style.cssText = "position:fixed;top:0;left:0;right:0;z-index:99998;background:#b45309;color:#fff;font:600 13px system-ui;padding:8px 12px;text-align:center;box-shadow:0 2px 8px rgba(0,0,0,.3)"; document.body.appendChild(b); }
+    const txt = `⏳ Tab ${n} nyingine ya mfumo inazimwa yenyewe — hii ndiyo inabaki kufanya kazi.`;
     if (b.dataset.t !== txt) { b.dataset.t = txt; b.textContent = txt; }
   }
 
