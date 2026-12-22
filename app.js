@@ -30,7 +30,7 @@ if (CONFIG_IS_SET) {
   docRef = db.collection("wadai_na_wadaiwa").doc("data");
 }
 
-const APP_VERSION = (() => { try { const m = (document.currentScript && document.currentScript.src || "").match(/\?v=(\d+)/); return m ? "v" + m[1] : "v129"; } catch (e) { return "v129"; } })();
+const APP_VERSION = (() => { try { const m = (document.currentScript && document.currentScript.src || "").match(/\?v=(\d+)/); return m ? "v" + m[1] : "v130"; } catch (e) { return "v130"; } })();
 let STATE = { posSales: [], entries: [], products: [], stockItems: [], stockMovements: [], sales: [], deliveries: [], settings: { appPassword: null, reportsPassword: "eric1234" } };
 let STATE_LOADED = false;
 let AUTH_READY = false;
@@ -5483,6 +5483,28 @@ function canonName(name) {
   const p = productByName(name);
   return p ? p.name : String(name || "").trim().replace(/\s+/g, " ");
 }
+/* 🆕 v130 — UNAPOPOKEA MZIGO (Dukani/Godown): bidhaa isiyo kwenye Products inaulizwa NDIYO au HAPANA.
+   NDIYO -> inaongezwa Products papo hapo: jina, bei ya kununua (kama umeiandika); bei ya kuuza ibaki 0 hadi uiweke Products.
+   items = [{ name, buyPrice }]. Inarudisha true kama zote zimeongezwa (au tayari zipo). */
+function askAddToProducts(items) {
+  const seen = new Set();
+  const list = items.map((x) => ({ name: String(x.name || "").trim().replace(/\s+/g, " "), buy: String(x.buyPrice ?? "").trim() }))
+    .filter((x) => { const k = normName(x.name); if (!x.name || inProducts(x.name) || seen.has(k)) return false; seen.add(k); return true; });
+  if (!list.length) return true;
+  const lines = list.map((x) => `• ${x.name}${x.buy !== "" && Number(x.buy) > 0 ? "  (bei ya kununua " + fmt(Number(x.buy)) + ")" : ""}`).join("\n");
+  const yes = confirm(`🆕 ${list.length === 1 ? "Bidhaa hii HAIPO" : "Bidhaa hizi HAZIPO"} kwenye Products:\n\n${lines}\n\n${list.length === 1 ? "Iingie" : "Ziingie"} Products moja kwa moja pamoja na details ${list.length === 1 ? "zake" : "zao"}?\n\nOK = NDIYO, ongeza\nCancel = HAPANA`);
+  if (!yes) return false;
+  list.forEach((x) => {
+    const buy = x.buy !== "" && Number(x.buy) >= 0 ? Number(x.buy) : null;
+    STATE.products.push({ id: uid(), name: x.name, price: 0, ...(buy != null ? { buyPrice: buy } : {}), addedFrom: "receive", createdAt: Date.now() });
+  });
+  // haihifadhi hapa: submitDelivery inahifadhi products pamoja na mzigo kwa mkupuo mmoja (vyote au hakuna)
+  return true;
+}
+/* ujumbe mdogo chini ya safu ya kupokea mzigo — haizuii; ukihifadhi utaulizwa */
+function newProductRowMsg(name) {
+  return `<span class="np-msg" style="color:#b45309">🆕 "${esc(String(name).trim())}" haipo Products — ukihifadhi utaulizwa NDIYO/HAPANA iongezwe yenyewe.</span>`;
+}
 function notInProductsMsg(name) {
   return `<span class="np-msg">⛔ "${esc(String(name).trim())}" haipo kwenye Products — ongeza kwanza kwenye ukurasa wa Products, au chagua jina sahihi kwenye orodha.</span>`;
 }
@@ -6086,7 +6108,7 @@ function saveQuickReceive() {
   q.msg = "";
   if (!q.supplier.trim()) { q.msg = "Andika jina la supplier."; return rerender(); }
   if (!(Number(q.qty) > 0)) { q.msg = "Andika idadi iliyopokelewa."; return rerender(); }
-  if (!inProducts(it.name)) { q.msg = `⛔ "${it.name}" haipo kwenye Products — iongeze kwanza Products.`; return rerender(); }
+  if (!inProducts(it.name) && !askAddToProducts([{ name: it.name, buyPrice: q.price }])) { q.msg = `⛔ "${it.name}" haipo kwenye Products — umechagua HAPANA.`; return rerender(); }
   const keepForm = UI.stockForm, keepMsg = UI.deliveryMsg, keepSearch = UI.stockSearch;
   UI.stockForm = { store: it.store || "dukani", supplier: q.supplier.trim(), date: q.date || todayStr(), ref: "", note: "Imepokelewa kutoka Current Stock",
     rows: [{ id: uid(), name: it.name, price: q.price, qty: q.qty, category: it.category, limit: "", simOk: true }] };
@@ -6346,7 +6368,7 @@ function startReceiveStock(store) {
 function deliveryRowTotal(r) { return (Number(r.price) || 0) * (Number(r.qty) || 0); }
 function deliveryRowHint(f, r) {
   if (!r.name.trim()) return "";
-  if (!inProducts(r.name)) return notInProductsMsg(r.name);
+  if (!inProducts(r.name)) return newProductRowMsg(r.name);
   const item = storeItems(f.store).find((it) => normName(it.name) === normName(r.name));
   if (item) {
     const bp = buyPriceOf(item);
@@ -6430,7 +6452,7 @@ function setDeliveryRow(rowId, field, value) {
     // v81: Products papo hapo
     const ok = markProdField(document.getElementById("dr-name-" + rowId));
     const h = document.getElementById("drh-" + rowId);
-    if (h) h.innerHTML = ok ? (r.name.trim() && storeItems(f.store).some((it) => normName(it.name) === normName(r.name)) ? deliveryRowHint(f, r) : "") : notInProductsMsg(r.name);
+    if (h) h.innerHTML = ok ? (r.name.trim() && storeItems(f.store).some((it) => normName(it.name) === normName(r.name)) ? deliveryRowHint(f, r) : "") : newProductRowMsg(r.name);
   }
   if (field === "name" || field === "category" || field === "limit") return;
   refreshDeliveryTotals(rowId);
@@ -6465,8 +6487,14 @@ function submitDelivery(andPrint) {
   if (rows.length === 0) { UI.deliveryMsg = { ok: false, text: "Add at least one item with a quantity." }; return rerender(); }
   const halfFilled = f.rows.filter((r) => (r.name.trim() && !(Number(r.qty) > 0)) || (!r.name.trim() && (r.qty || r.price)));
   if (halfFilled.length) { UI.deliveryMsg = { ok: false, text: "Some rows are incomplete — every item needs a name and a quantity (or clear the row)." }; return rerender(); }
+  // v130: bidhaa isiyo kwenye Products -> inauliza NDIYO/HAPANA; NDIYO = inaingia Products yenyewe na details zake
   const notProd = f.rows.filter((r) => r.name.trim() && !inProducts(r.name));
-  if (notProd.length) { UI.deliveryMsg = { ok: false, text: `⛔ Haipo kwenye Products: ${notProd.map((r) => r.name.trim()).join(", ")}. Ongeza kwanza kwenye Products (au tumia "Add Product" na uweke stock moja kwa moja), kisha upokee.` }; return rerender(); }
+  if (notProd.length) {
+    if (!askAddToProducts(notProd.map((r) => ({ name: r.name, buyPrice: r.price })))) {
+      UI.deliveryMsg = { ok: false, text: `⛔ Haipo kwenye Products: ${notProd.map((r) => r.name.trim()).join(", ")}. Umechagua HAPANA — rekebisha jina, au hifadhi tena uchague NDIYO iongezwe Products.` };
+      return rerender();
+    }
+  }
   // v87: kisanduku cha "Bidhaa hizi zinafanana" kimeondolewa — hakizuii tena kuhifadhi
 
   const deliveryId = uid();
