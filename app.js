@@ -8130,6 +8130,7 @@ function offlineBlocked() {
    Hapa zimewekwa hash tu (repo hii ni ya wazi). Zinabadilishwa Settings -> "Code za ulinzi".
    ===================================================================== */
 const STOCK_CODE_HASH = "45e9d8d75814192489936fb418d6750025721ee03aa0826a9ba0614cc3d1e3f5";
+const FULL_CODE_HASH = "4535d8a26ddc5f8d12da71760c8ed16d8a21f5156f2be22dc42e023d0ce34c5a";
 const LINDA = { full: false, key: null, running: false, open: false, dirty: false };
 // vinavyofungua fomu: jina -> fomu inayofunguka
 const LINDA_OPEN = { startReceiveStock: "stockForm", openQuickReceive: "quickRcv", openEditQty: "editQtyId", startDispatchStock: "dispatchForm", startEditSale: "editingSaleId", fungua: "*" };
@@ -8174,7 +8175,7 @@ function askCode(then) {
   const go = async () => {
     const h = await codeHash(inp.value);
     if (!document.body.contains(m)) return;
-    const full = !!STATE.settings.fullCodeHash && h === STATE.settings.fullCodeHash;
+    const full = h === (STATE.settings.fullCodeHash || FULL_CODE_HASH);
     if (!full && h !== (STATE.settings.stockCodeHash || STOCK_CODE_HASH)) { err.textContent = "Code si sahihi."; inp.value = ""; inp.focus(); return; }
     if (full) { LINDA.full = true; LINDA.dirty = true; }
     lindaClose(then);
@@ -8222,7 +8223,6 @@ function renderCodePanel() {
   return `<div class="panel settings-panel" style="margin-top:16px">
     <h3>🔐 Code za ulinzi (stock na bidhaa)</h3>
     <p style="font-size:12px;color:#6b7280"><b>Code ya kawaida</b>: inafungua kazi moja, ukihifadhi inajifunga. <b>Full access</b>: haiulizi tena kwenye kifaa hiki mpaka mfumo ufungwe.</p>
-    <p style="font-size:12px;color:#8290a4">Full access: ${STATE.settings.fullCodeHash ? "Imewekwa ✅" : "⚠️ Bado haijawekwa — iweke hapa chini"}</p>
     <input id="cd-pw" class="field" type="password" autocomplete="off" placeholder="Reports password (lazima)">
     <input id="cd-full" class="field" type="password" autocomplete="new-password" placeholder="Code mpya ya FULL ACCESS">
     <input id="cd-stock" class="field" type="password" autocomplete="new-password" placeholder="Code mpya ya kawaida (acha wazi kama hubadilishi)">
@@ -8238,7 +8238,7 @@ async function saveCodes() {
   if (pw !== (STATE.settings.reportsPassword || "eric1234")) return say(false, "Reports password si sahihi.");
   if (!full && !stock) return say(false, "Andika code mpya.");
   if ((full && full.length < 4) || (stock && stock.length < 4)) return say(false, "Code iwe na herufi 4 au zaidi.");
-  const fh = full ? await codeHash(full) : STATE.settings.fullCodeHash, sh = stock ? await codeHash(stock) : (STATE.settings.stockCodeHash || STOCK_CODE_HASH);
+  const fh = full ? await codeHash(full) : (STATE.settings.fullCodeHash || FULL_CODE_HASH), sh = stock ? await codeHash(stock) : (STATE.settings.stockCodeHash || STOCK_CODE_HASH);
   if (fh === sh) return say(false, "Code mbili lazima ziwe tofauti.");
   if (full) STATE.settings.fullCodeHash = fh;
   if (stock) STATE.settings.stockCodeHash = sh;
