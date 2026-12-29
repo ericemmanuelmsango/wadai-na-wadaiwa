@@ -581,8 +581,46 @@ function chunkList(list) {
 const MERGE_BASE = {};      // field -> Map(id -> JSON) ya orodha ya cloud ilivyoonekana mara ya mwisho
 const MERGE_PENDING = {};   // field -> { ups: {id: rekodi}, dels: {id: true} } yasiyofika cloud bado
 const _mergeBusy = {};
-try { Object.assign(MERGE_PENDING, JSON.parse(localStorage.getItem("ee_pending") || "{}")); } catch (e) {}
-function mergePersist() { try { localStorage.setItem("ee_pending", JSON.stringify(MERGE_PENDING)); } catch (e) {} }
+/* v134: kila tab ina ufunguo WAKE. Zamani tab zote ziliandika "ee_pending" moja, hivyo tab moja ilifuta
+   mauzo ya tab nyingine yasiyofika cloud. Tab ikifungwa, foleni yake inachukuliwa na tab iliyo hai au inayofunguliwa. */
+const PEND_KEY = "ee_pending:" + Math.random().toString(36).slice(2);
+function anyPending() { return Object.keys(MERGE_PENDING).some((f) => mergeHasPending(f)); }
+function pendAdopt(keys, given) {
+  const used = [];
+  keys.forEach((k) => {
+    let d = null; try { d = JSON.parse(given || localStorage.getItem(k) || "null"); } catch (e) {}
+    used.push(k);
+    if (!d || typeof d !== "object") return;
+    Object.keys(d).forEach((f) => {
+      const src = d[f]; if (!src || !src.ups || !src.dels) return;
+      const p = MERGE_PENDING[f] || (MERGE_PENDING[f] = { ups: {}, dels: {} });
+      Object.keys(src.ups).forEach((id) => { if (!p.ups[id] && !p.dels[id]) p.ups[id] = src.ups[id]; });
+      Object.keys(src.dels).forEach((id) => { if (!p.ups[id]) p.dels[id] = true; });
+    });
+  });
+  if (mergePersist()) used.forEach((k) => { try { localStorage.removeItem(k); } catch (e) {} });   // futa za zamani baada tu ya kuhifadhi nakala
+}
+function mergePersist() {
+  try {
+    if (anyPending()) localStorage.setItem(PEND_KEY, JSON.stringify(MERGE_PENDING)); else localStorage.removeItem(PEND_KEY);
+    return true;
+  } catch (e) {
+    setTimeout(() => { try { eeToast("⚠️ Kumbukumbu ya kifaa imejaa — USIFUNGE mfumo mpaka data zifike cloud.", true); } catch (x) {} }, 0);
+    return false;
+  }
+}
+try { const ks = Object.keys(localStorage).filter((k) => k.startsWith("ee_pending")); if (ks.length) pendAdopt(ks); } catch (e) {}
+window.addEventListener("pagehide", () => {
+  if (!anyPending()) return;
+  try { localStorage.setItem("ee_pending_o:" + PEND_KEY.slice(11), JSON.stringify(MERGE_PENDING)); localStorage.removeItem(PEND_KEY); } catch (e) {}
+});
+window.addEventListener("pageshow", (e) => { if (e.persisted) { mergePersist(); mergeFlush(); } });
+window.addEventListener("storage", (e) => {
+  if (!e.key || !e.key.startsWith("ee_pending_o:") || !e.newValue) return;
+  pendAdopt([e.key], e.newValue);
+  SPLIT_FIELDS.forEach((f) => { if (mergeHasPending(f)) STATE[f] = mergeApply(STATE[f], MERGE_PENDING[f]); });   // yaonekane hapa pia, vinginevyo save inayofuata ingeyatoa kwenye foleni
+  invalidateStock(); mergeFlush(); softRerender();
+});
 function mergeHasPending(f) { const p = MERGE_PENDING[f]; return !!(p && (Object.keys(p.ups).length || Object.keys(p.dels).length)); }
 function mergeSetBase(f, list) { const m = new Map(); (list || []).forEach((x) => { if (x && x.id != null) m.set(String(x.id), JSON.stringify(x)); }); MERGE_BASE[f] = m; }
 // orodha ya cloud + mabadiliko ya kifaa hiki yasiyofika bado (ili yasipotee kwenye skrini yakisubiri)
@@ -616,7 +654,10 @@ function mergeFlush() {
       const n = Math.max(KNOWN_PARTS[f] || 0, 1) + 2;
       const refs = []; for (let i = 0; i < n; i++) refs.push(colRef.doc(f + "__" + i));
       const snaps = await Promise.all(refs.map((r) => tx.get(r)));
-      return { f, n, refs, snaps };
+      // v134: cloud ina sehemu nyingi kuliko kifaa hiki kinavyojua? soma zote — zamani zilizobaki zilipotea
+      const of = snaps.reduce((m, s) => Math.max(m, s.exists ? Number(s.data().of) || 0 : 0), 0);
+      for (let i = n; i < of; i++) { const ref = colRef.doc(f + "__" + i); refs.push(ref); snaps.push(await tx.get(ref)); }
+      return { f, n: refs.length, refs, snaps };
     }));
     // 2) andika kila kitu kwa pamoja
     reads.forEach(({ f, n, refs, snaps }) => {
@@ -638,13 +679,20 @@ function mergeFlush() {
         Object.keys(s.ups).forEach((id) => { if (p.ups[id] && JSON.stringify(p.ups[id]) === JSON.stringify(s.ups[id])) delete p.ups[id]; });
         Object.keys(s.dels).forEach((id) => { delete p.dels[id]; });
       }
-      if (merged[f]) mergeSetBase(f, merged[f]);
+      /* v134 🔴 CHANZO CHA MAUZO KUPOTEA: hapa msingi uliwekwa orodha NZIMA ya cloud, ikiwemo mauzo ya vifaa vingine
+         ambayo kifaa hiki hakijayapokea bado. Save iliyofuata iliona "hayapo hapa" ikadhani yamefutwa, ikayafuta cloud.
+         Sasa msingi unaongezwa kile tu kifaa HIKI kimetuma; vya wengine vinaingia vikifika kwenye skrini. */
+      const base = MERGE_BASE[f];
+      if (base) {
+        Object.keys(s.ups).forEach((id) => base.set(id, JSON.stringify(s.ups[id])));
+        Object.keys(s.dels).forEach((id) => base.delete(id));
+      }
       KNOWN_PARTS[f] = partsOut[f];
       if (f === "deliveries" && Object.keys(s.ups).length) deliveryArrived = true;
     });
     mergePersist();
     onSaveSuccess();
-    if (deliveryArrived) softRerender(50);   // ⏳ → ✅ kwenye mizigo
+    if (deliveryArrived || (sent.sales && Object.keys(sent.sales.ups).length)) softRerender(50);   // ⏳ → ✅ kwenye mizigo na mauzo
   }).catch((err) => {
     onSaveError(err);
     _flushRetry = setTimeout(() => mergeFlush(), 15000);   // jaribu tena mtandao ukirudi
@@ -3665,6 +3713,7 @@ function renderSalesPage() {
     <button class="mode-btn ${UI.salesStore === "godown" ? "active" : ""}" onclick="setSalesStore('godown')">🏭 Godown</button>
   </div>
 
+  ${pendingSalesNote()}
   ${lostSalesPanel()}
   ${restoredSalesPanel()}
   <div class="panel" style="margin-top:12px">
@@ -3696,7 +3745,7 @@ function renderSalesPage() {
       <button class="add-row-btn" onclick="addSaleRow()">＋ Add Item</button>
       <div class="grand-total-row"><span>Grand Total</span><span id="gt-sale">${fmt(grandTotal)}</span></div>
     </div>
-    ${UI.saleMsg ? `<p class="settings-msg ${UI.saleMsg.ok ? "ok" : "err"}">${esc(UI.saleMsg.text)}</p>` : ""}
+    ${UI.saleMsg ? `<p class="settings-msg ${UI.saleMsg.ok ? "ok" : "err"}">${esc((UI.saleMsg.ids || []).some(isSalePending) ? UI.saleMsg.wait : UI.saleMsg.text)}</p>` : ""}
     <button class="btn btn-primary" style="margin-top:10px" onclick="submitSale()">Record Sale</button>
   </div>
 
@@ -3859,12 +3908,13 @@ function submitSale() {
     if (wanted[stockItem.id] > available) { UI.saleMsg = { ok: false, text: `Only ${available} of "${r.itemName}" in stock.` }; return rerender(); }
   }
 
+  const newIds = [];
   validRows.forEach((r) => {
     const stockItem = saleStockItem(f, r.itemName);
     const qty = Number(r.qty);
     const price = Number(r.price);
     const buyPrice = buyPriceOf(stockItem);
-    const movementId = uid(), saleId = uid();
+    const movementId = uid(), saleId = uid(); newIds.push(saleId);
     // nakala ya mauzo ndani ya rekodi ya stock — mauzo yakipotea, yanarudishwa kamili (mteja, bei)
     STATE.stockMovements.push({ id: movementId, itemId: stockItem.id, type: "out", qty, destination: "Sale", date: f.date, saleId, customer: f.customer.trim(), price, buyPrice, createdAt: Date.now() });
     STATE.sales.push({
@@ -3875,7 +3925,7 @@ function submitSale() {
   saveAtomic(["stockMovements", "sales"]);   // stock na mauzo pamoja — vyote vifike cloud au hakuna
 
   UI.saleForm = null;
-  UI.saleMsg = { ok: true, text: `${validRows.length} sale(s) recorded. ⏳ Usifunge app mpaka alama ya ⏳ kwenye mauzo hayo ipotee (yamefika cloud).` };
+  UI.saleMsg = { ok: true, text: `✅ Mauzo ${validRows.length} yamefika cloud — yamehifadhiwa.`, ids: newIds, wait: `⏳ Mauzo ${validRows.length} yanatumwa cloud… usifunge mfumo mpaka ionekane ✅.` };
   rerender();
 }
 /* =====================================================================
@@ -3915,6 +3965,10 @@ function lostSaleRecord(x, fallbackCust) {
     custGuess: !!(g && !g.sure), soldAt: t, createdAt: t, restored: true, restoredAt: Date.now(), priceGuess: !(x.m.price != null && x.m.price !== "") };
 }
 function isSalePending(id) { const p = MERGE_PENDING.sales; return !!(p && p.ups && p.ups[id]); }
+function pendingSalesNote() {
+  const n = Object.keys((MERGE_PENDING.sales || {}).ups || {}).length;
+  return n ? `<div class="no-print" style="margin-top:10px;font-size:12.5px;font-weight:700;background:#fef3c7;border:1px solid #f59e0b;color:#92400e;border-radius:8px;padding:8px 10px">⏳ Mauzo ${n} yako kwenye kifaa hiki tu, bado hayajafika cloud. Usifunge mfumo wala kuzima kifaa.</div>` : "";
+}
 function lostSales() {
   const have = new Set((STATE.sales || []).map((x) => x.movementId).filter(Boolean));
   const haveIds = new Set((STATE.sales || []).map((x) => x.id));
@@ -7290,7 +7344,7 @@ const DEV = (function () {
   window.addEventListener("online", () => { st.writeMs = null; st.writeAt = 0; try { db.enableNetwork().catch(() => {}); } catch (e) {} beat(); setTimeout(banner, 300); });
   window.addEventListener("offline", () => { st.writeMs = null; banner(); });
   window.addEventListener("pagehide", leave);
-  window.addEventListener("beforeunload", (e) => { if ((UI.sync && UI.sync.pending) && !window.__eeReloading) { e.preventDefault(); e.returnValue = ""; } });
+  window.addEventListener("beforeunload", (e) => { if (((UI.sync && UI.sync.pending) || anyPending()) && !window.__eeReloading) { e.preventDefault(); e.returnValue = ""; } });
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") { st.hiddenAt = Date.now(); leave(); }
     else { if (Date.now() - st.hiddenAt > 10 * 60000) newSession(); else { const s = sessions[sessions.length - 1]; if (s) s.out = null; } beat(); }
@@ -8155,6 +8209,7 @@ const LINDA_SAVE = {
   deleteStockItemFull: null, deleteMovement: null, deleteDelivery: null, rcvDeleteSelected: null, returnLostStock: null, repairStock: null,
   fixNameLinks: null, orphanToProduct: null, mergeSimilarNames: null, simDeleteGroup: null, simDeleteAll: null, deleteZeroSelected: null,
   auditRestore: null, auditRestoreOrphan: null,
+  deleteSale: null, deleteSaleFile: null, purgeOldDeleted: null, purgeRepFolder: null, purgeAfterPdf: null,   // v134: kufuta mauzo
 };
 function fungua(key, id) { UI[key] = id; rerender(); }
 async function codeHash(code) {
