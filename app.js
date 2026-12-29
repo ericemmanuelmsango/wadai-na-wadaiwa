@@ -1020,6 +1020,7 @@ function renderShell() {
           <div class="avatar"></div>
           <button class="logout-btn" title="Dark / Light mode" onclick="toggleTheme()">${document.documentElement.getAttribute("data-theme") === "dark" ? "☀️" : "🌙"}</button>
           ${syncPill()}
+          ${fullAccessPill()}
           <button class="logout-btn" onclick="handleLogout()">⏻ Lock</button>
         </div>
       </header>
@@ -3183,7 +3184,7 @@ function renderProductsByLetter(active) {
               <div class="tc-sub">Buy ${p.buyPrice != null ? fmt(p.buyPrice) : "—"}${p.buyPrice != null && Number(p.price) > 0 ? ` · <strong style="color:${p.price - p.buyPrice >= 0 ? "var(--green)" : "#dc2636"}">${p.price - p.buyPrice >= 0 ? "Profit" : "Loss"} ${fmt(Math.abs(p.price - p.buyPrice))}</strong>` : ""}</div>
               <div class="tc-actions">
                 <button class="icon-btn" title="Picha" onclick="openPhotoTaker('${esc(p.name).replace(/'/g, "&#39;")}')">📷</button>
-                <button class="icon-btn" style="color:#1677ff" onclick="UI.editingProductId='${p.id}';rerender();">✏️</button>
+                <button class="icon-btn" style="color:#1677ff" onclick="fungua('editingProductId','${p.id}')">✏️</button>
                 <button class="icon-btn" onclick="trashProduct('${p.id}')">🗑️</button>
               </div>
             `}
@@ -4903,7 +4904,9 @@ service cloud.firestore {
     <input id="fp-new" class="field" type="password" placeholder="New reports password">
     ${UI.finSettingsMsg ? `<p class="settings-msg ${UI.finSettingsMsg.ok ? "ok" : "err"}">${esc(UI.finSettingsMsg.text)}</p>` : ""}
     <button class="btn btn-primary" onclick="changeReportsPassword()">Save Reports Password</button>
-  </div>`;
+  </div>
+
+  ${renderCodePanel()}`;
 }
 function enableNotifications() {
   if (!("Notification" in window)) { UI.err = "Your browser does not support notifications."; return rerender(); }
@@ -5886,7 +5889,7 @@ function rcvDayBody(d, list, open, both, f) {
   return `      <div class="rcv-day ${open ? "" : "rcv-closed"}" style="${open ? "" : "display:none"}">
         <div class="print-day-label" style="font-weight:700;font-size:12.5px;padding:6px 10px">${d}</div>
         <table class="recent-table"><thead><tr><th class="no-print" style="width:28px"><input type="checkbox" title="Chagua siku nzima" ${list.every((r) => f.sel[r.id]) ? "checked" : ""} onchange="rcvSelectDay('${d}',this.checked)"></th><th>Bidhaa</th>${both ? "<th>Stoo</th>" : ""}<th>Supplier</th><th style="text-align:right">Idadi</th><th style="text-align:right">Bei</th><th style="text-align:right">Jumla</th><th class="no-print"></th></tr></thead><tbody>
-        ${list.map((r) => UI.editingMovementId === r.id ? rcvEditRow(r, both ? 8 : 7) : `<tr><td class="no-print"><input type="checkbox" ${f.sel[r.id] ? "checked" : ""} onchange="rcvToggle('${r.id}',this.checked)"></td><td>${esc(r.name)} <button class="icon-btn no-print" title="Historia ya bidhaa" style="font-size:12px" onclick="openItemHistory('${r.itemId}')">📜</button></td>${both ? `<td>${RCV_STORE[r.store]}</td>` : ""}<td>${esc(r.supplier)}</td><td style="text-align:right">${rcvNum(r.qty)}</td><td style="text-align:right">${r.price != null ? fmt(r.price) : "—"}</td><td style="text-align:right">${r.total != null ? fmt(r.total) : "—"}</td><td class="no-print" style="white-space:nowrap"><button class="icon-btn" style="color:#1677ff" title="Rekebisha" onclick="UI.editingMovementId='${r.id}';rerender();">✏️</button><button class="icon-btn" title="Futa kumbukumbu" onclick="deleteMovement('${r.id}')">🗑️</button></td></tr>`).join("")}
+        ${list.map((r) => UI.editingMovementId === r.id ? rcvEditRow(r, both ? 8 : 7) : `<tr><td class="no-print"><input type="checkbox" ${f.sel[r.id] ? "checked" : ""} onchange="rcvToggle('${r.id}',this.checked)"></td><td>${esc(r.name)} <button class="icon-btn no-print" title="Historia ya bidhaa" style="font-size:12px" onclick="openItemHistory('${r.itemId}')">📜</button></td>${both ? `<td>${RCV_STORE[r.store]}</td>` : ""}<td>${esc(r.supplier)}</td><td style="text-align:right">${rcvNum(r.qty)}</td><td style="text-align:right">${r.price != null ? fmt(r.price) : "—"}</td><td style="text-align:right">${r.total != null ? fmt(r.total) : "—"}</td><td class="no-print" style="white-space:nowrap"><button class="icon-btn" style="color:#1677ff" title="Rekebisha" onclick="fungua('editingMovementId','${r.id}')">✏️</button><button class="icon-btn" title="Futa kumbukumbu" onclick="deleteMovement('${r.id}')">🗑️</button></td></tr>`).join("")}
         </tbody></table>
       </div>`;
 }
@@ -6050,7 +6053,7 @@ function renderStockByCategory(store) {
                   </select>
                   <button class="btn btn-sm btn-primary" onclick="saveCategory('${it.id}')">Save</button>
                 ` : `
-                  <span class="badge pending">${esc(it.category)}</span> <button class="icon-btn" style="color:#1677ff" onclick="UI.editingCategoryId='${it.id}';rerender();">✏️</button>
+                  <span class="badge pending">${esc(it.category)}</span> <button class="icon-btn" style="color:#1677ff" onclick="fungua('editingCategoryId','${it.id}')">✏️</button>
                 `}
               </div>
               ${UI.editQtyId === it.id ? editQtyBox(it) : ""}<div class="tc-qty" style="${isZeroStock(it) ? "color:#dc2636" : isLowStock(it) ? "color:#b8862f" : ""}">${qtyOf(it.id)} <small>in stock</small> <button class="icon-btn" title="Rekebisha idadi kama umekosea" style="font-size:13px;color:#1677ff" onclick="openEditQty('${it.id}')">✏️</button> <button class="icon-btn" title="Historia — stock imetoka wapi" style="font-size:13px" onclick="openItemHistory('${it.id}')">📜</button>
@@ -6061,7 +6064,7 @@ function renderStockByCategory(store) {
                   <input id="limit-${it.id}" class="field field-sm" style="width:64px;display:inline-block" type="text" inputmode="numeric" value="${esc(it.lowStockLimit ?? "")}" oninput="this.value=sanitizeNum(this.value)">
                   <button class="btn btn-sm btn-primary" onclick="saveLimit('${it.id}')">Save</button>
                 ` : `
-                  ${it.lowStockLimit ?? "—"} <button class="icon-btn" onclick="UI.editingLimitId='${it.id}';rerender();">✏️</button>
+                  ${it.lowStockLimit ?? "—"} <button class="icon-btn" onclick="fungua('editingLimitId','${it.id}')">✏️</button>
                 `}
               </div>
               ${quickReceiveBox(it)}
@@ -6254,7 +6257,7 @@ function renderMovementsTable(list) {
           <td>${m.type === "in" ? esc(m.supplier || "") : esc(m.destination || "")}${m.price != null ? ` · ${fmt(m.price)}` : ""}</td>
           <td class="rt-date">${m.date}</td>
           <td style="white-space:nowrap">
-            <button class="icon-btn" style="color:#1677ff" onclick="UI.editingMovementId='${m.id}';rerender();">✏️</button>
+            <button class="icon-btn" style="color:#1677ff" onclick="fungua('editingMovementId','${m.id}')">✏️</button>
             <button class="icon-btn" onclick="deleteMovement('${m.id}')">🗑️</button>
           </td>
         </tr>`;
@@ -8118,3 +8121,127 @@ function offlineBlocked() {
   }
   setInterval(paintBtn, 3000); setTimeout(paintBtn, 1500);
 })();
+
+/* =====================================================================
+   🔐 v131 — CODE ZA ULINZI (stock na bidhaa)
+   Kuuza hakuzuiliwi. Kuongeza/kubadilisha/kufuta stock au bidhaa kunaomba code:
+   • Code ya kawaida  -> kazi MOJA tu: ukishahifadhi (au Cancel, au kuhama ukurasa) inajifunga tena.
+   • Code ya FULL ACCESS -> haiulizi tena kwenye kifaa hiki mpaka mfumo ufungwe, u-refresh au ubonyeze Lock.
+   Hapa zimewekwa hash tu (repo hii ni ya wazi). Zinabadilishwa Settings -> "Code za ulinzi".
+   ===================================================================== */
+const STOCK_CODE_HASH = "45e9d8d75814192489936fb418d6750025721ee03aa0826a9ba0614cc3d1e3f5";
+const LINDA = { full: false, key: null, running: false, open: false, dirty: false };
+// vinavyofungua fomu: jina -> fomu inayofunguka
+const LINDA_OPEN = { startReceiveStock: "stockForm", openQuickReceive: "quickRcv", openEditQty: "editQtyId", startDispatchStock: "dispatchForm", startEditSale: "editingSaleId", fungua: "*" };
+// vinavyohifadhi: jina -> fomu yake (null = hakuna fomu, code inaombwa kila mara)
+const LINDA_SAVE = {
+  submitDelivery: "stockForm", saveQuickReceive: "quickRcv", saveEditQty: "editQtyId", submitDispatchStock: "dispatchForm", saveEditedSale: "editingSaleId",
+  saveProductPrice: "editingProductId", saveMovementEdit: "editingMovementId", saveCategory: "editingCategoryId", saveLimit: "editingLimitId",
+  addProduct: null, trashProduct: null, restoreProduct: null, permanentlyDeleteProduct: null, importBulkProducts: null, seedAllProducts: null,
+  deleteStockItemFull: null, deleteMovement: null, deleteDelivery: null, rcvDeleteSelected: null, returnLostStock: null, repairStock: null,
+  fixNameLinks: null, orphanToProduct: null, mergeSimilarNames: null, simDeleteGroup: null, simDeleteAll: null, deleteZeroSelected: null,
+  auditRestore: null, auditRestoreOrphan: null,
+};
+function fungua(key, id) { UI[key] = id; rerender(); }
+async function codeHash(code) {
+  const b = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("eemsango:" + String(code || "").trim().toLowerCase()));
+  return [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join("");
+}
+function lindaRun(fn, args) {
+  const was = LINDA.running; LINDA.running = true;
+  try { return fn.apply(window, args); } finally { LINDA.running = was; }
+}
+function lindaClose(then) {
+  const m = document.getElementById("linda-modal"); if (m) m.remove();
+  LINDA.open = false;
+  try { if (then) then(); } finally { if (LINDA.dirty) { LINDA.dirty = false; rerender(); } }
+}
+function askCode(then) {
+  if (LINDA.open) return;
+  LINDA.open = true;
+  const m = document.createElement("div");
+  m.id = "linda-modal"; m.className = "modal-overlay no-print"; m.style.zIndex = "10000";
+  // si type=password: browser isijitolee kuihifadhi code kwenye computer ya duka
+  m.innerHTML = `<div style="background:#fff;color:#172033;border-radius:14px;padding:22px 20px;width:100%;max-width:330px">
+    <h3 style="margin:0 0 6px;font-size:17px">🔐 Weka code</h3>
+    <p style="font-size:12.5px;color:#6b7280;margin:0 0 12px">Kubadilisha stock au bidhaa kunahitaji code.</p>
+    <input id="linda-code" class="field" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Code" style="-webkit-text-security:disc;background:#fff;color:#172033">
+    <p id="linda-err" class="login-error" style="min-height:16px;margin:6px 0"></p>
+    <div style="display:flex;gap:8px"><button id="linda-no" class="btn btn-ghost" style="flex:1;justify-content:center">Cancel</button>
+    <button id="linda-ok" class="btn btn-primary" style="flex:1;justify-content:center">Fungua</button></div></div>`;
+  document.body.appendChild(m);
+  const inp = document.getElementById("linda-code"), err = document.getElementById("linda-err");
+  const go = async () => {
+    const h = await codeHash(inp.value);
+    if (!document.body.contains(m)) return;
+    const full = !!STATE.settings.fullCodeHash && h === STATE.settings.fullCodeHash;
+    if (!full && h !== (STATE.settings.stockCodeHash || STOCK_CODE_HASH)) { err.textContent = "Code si sahihi."; inp.value = ""; inp.focus(); return; }
+    if (full) { LINDA.full = true; LINDA.dirty = true; }
+    lindaClose(then);
+  };
+  document.getElementById("linda-ok").onclick = go;
+  document.getElementById("linda-no").onclick = () => lindaClose();
+  m.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target === inp) { e.preventDefault(); go(); } else if (e.key === "Escape") lindaClose(); });
+  inp.focus();
+}
+Object.keys(LINDA_OPEN).forEach((n) => {
+  const fn = window[n];
+  window[n] = function () {
+    const args = arguments;
+    if (LINDA.full || LINDA.running) return fn.apply(this, args);
+    askCode(() => { LINDA.key = LINDA_OPEN[n] === "*" ? args[0] : LINDA_OPEN[n]; lindaRun(fn, args); });
+  };
+});
+Object.keys(LINDA_SAVE).forEach((n) => {
+  const fn = window[n], key = LINDA_SAVE[n];
+  window[n] = function () {
+    const args = arguments;
+    if (LINDA.full || LINDA.running) return fn.apply(this, args);
+    if (key && LINDA.key === key && UI[key]) return lindaRun(fn, args);
+    askCode(() => { LINDA.key = key; lindaRun(fn, args); });
+  };
+});
+{
+  const _rr = rerender;
+  rerender = function () {
+    if (LINDA.open) { LINDA.dirty = true; return; }   // ulichoandika kwenye ukurasa kisipotee wakati unaweka code
+    if (LINDA.key && !UI[LINDA.key]) LINDA.key = null;   // fomu imehifadhiwa au Cancel -> jifunge
+    return _rr.apply(this, arguments);
+  };
+  const _sp = setPage;
+  setPage = function (p) { if (p !== UI.page) LINDA.key = null; return _sp.apply(this, arguments); };
+  const _lo = handleLogout;
+  handleLogout = function () { LINDA.key = null; LINDA.full = false; return _lo.apply(this, arguments); };
+}
+function lockFull() { LINDA.full = false; LINDA.key = null; rerender(); }
+function fullAccessPill() {
+  return LINDA.full ? `<button class="logout-btn" title="Full access imewashwa kwenye kifaa hiki — bonyeza kuifunga" onclick="lockFull()" style="white-space:nowrap">🔓 Full</button>` : "";
+}
+function renderCodePanel() {
+  const m = UI.codeMsg;
+  return `<div class="panel settings-panel" style="margin-top:16px">
+    <h3>🔐 Code za ulinzi (stock na bidhaa)</h3>
+    <p style="font-size:12px;color:#6b7280"><b>Code ya kawaida</b>: inafungua kazi moja, ukihifadhi inajifunga. <b>Full access</b>: haiulizi tena kwenye kifaa hiki mpaka mfumo ufungwe.</p>
+    <p style="font-size:12px;color:#8290a4">Full access: ${STATE.settings.fullCodeHash ? "Imewekwa ✅" : "⚠️ Bado haijawekwa — iweke hapa chini"}</p>
+    <input id="cd-pw" class="field" type="password" autocomplete="off" placeholder="Reports password (lazima)">
+    <input id="cd-full" class="field" type="password" autocomplete="new-password" placeholder="Code mpya ya FULL ACCESS">
+    <input id="cd-stock" class="field" type="password" autocomplete="new-password" placeholder="Code mpya ya kawaida (acha wazi kama hubadilishi)">
+    ${m ? `<p class="settings-msg ${m.ok ? "ok" : "err"}">${esc(m.text)}</p>` : ""}
+    <button class="btn btn-primary" onclick="saveCodes()">Hifadhi code</button>
+  </div>`;
+}
+async function saveCodes() {
+  const v = (id) => document.getElementById(id).value.trim();
+  const pw = document.getElementById("cd-pw").value, full = v("cd-full"), stock = v("cd-stock");
+  const say = (ok, text) => { UI.codeMsg = { ok, text }; rerender(); };
+  if (eeOffline()) return offlineBlocked();
+  if (pw !== (STATE.settings.reportsPassword || "eric1234")) return say(false, "Reports password si sahihi.");
+  if (!full && !stock) return say(false, "Andika code mpya.");
+  if ((full && full.length < 4) || (stock && stock.length < 4)) return say(false, "Code iwe na herufi 4 au zaidi.");
+  const fh = full ? await codeHash(full) : STATE.settings.fullCodeHash, sh = stock ? await codeHash(stock) : (STATE.settings.stockCodeHash || STOCK_CODE_HASH);
+  if (fh === sh) return say(false, "Code mbili lazima ziwe tofauti.");
+  if (full) STATE.settings.fullCodeHash = fh;
+  if (stock) STATE.settings.stockCodeHash = sh;
+  saveSettings();
+  say(true, "✅ Code zimehifadhiwa — zinafanya kazi kwenye vifaa vyote.");
+}
