@@ -101,27 +101,27 @@ function migrateToCharges(e) {
   return { ...e, charges: getCharges(e) };
 }
 /* Names are compared loosely: "Ngira", "ngira ", "NGIRA" and "Ngira." are the same person. */
-function normName(n) { return (n || "").toLowerCase().replace(/[.,'"`]/g, "").replace(/\s+/g, " ").trim(); }
+function accName(n) { return (n || "").toLowerCase().replace(/[.,'"`]/g, "").replace(/\s+/g, " ").trim(); }
 // Finds the person's account — an open one first, otherwise a closed one in History.
 function findExistingAccount(kind, name) {
-  const n = normName(name);
+  const n = accName(name);
   if (!n) return null;
-  return STATE.entries.find((e) => e.kind === kind && !e.archived && normName(e.name) === n)
-    || STATE.entries.find((e) => e.kind === kind && e.archived && normName(e.name) === n)
+  return STATE.entries.find((e) => e.kind === kind && !e.archived && accName(e.name) === n)
+    || STATE.entries.find((e) => e.kind === kind && e.archived && accName(e.name) === n)
     || null;
 }
 // Groups of open accounts that share the same name (created before, or by mistake).
 function duplicateGroups(kind) {
   const groups = {};
   STATE.entries.filter((e) => e.kind === kind && !e.archived).forEach((e) => {
-    const k = normName(e.name);
+    const k = accName(e.name);
     (groups[k] = groups[k] || []).push(e);
   });
   return Object.entries(groups).filter(([, list]) => list.length > 1);
 }
 // Puts all of one person's accounts into a single account: every charge and payment kept.
 function mergeAccounts(kind, key) {
-  const list = STATE.entries.filter((e) => e.kind === kind && !e.archived && normName(e.name) === key);
+  const list = STATE.entries.filter((e) => e.kind === kind && !e.archived && accName(e.name) === key);
   if (list.length < 2) return;
   const sorted = [...list].sort((a, b) => (a.dateCreated < b.dateCreated ? -1 : 1));
   const main = migrateToCharges(sorted[0]);
@@ -176,6 +176,8 @@ function uid() { return "id-" + Math.random().toString(36).slice(2) + Date.now()
 function sanitizeNum(v) { return v.replace(/[^0-9.]/g, ""); }
 function esc(s) { return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;"); }
 
+// jina ndani ya onclick='…': alama ' na \\ zisivunje kitufe
+function jsArg(s) { return esc(String(s == null ? "" : s).replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/\r?\n/g, " ")); }
 function logoSvg(size) {
   return `<svg width="${size}" height="${size}" viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -2940,8 +2942,8 @@ function photoSrc(name) {
 }
 function photoBox(name, cls = "ph-box") {
   const p = photoSrc(name);
-  return p ? `<button type="button" class="${cls}" title="Badilisha au ondoa picha" onclick="event.stopPropagation();openPhotoTaker('${esc(name).replace(/'/g, "&#39;")}')"><img src="${p}" alt="" loading="lazy"></button>`
-    : `<button type="button" class="${cls} ph-empty" title="Piga picha ya bidhaa hii" onclick="event.stopPropagation();openPhotoTaker('${esc(name).replace(/'/g, "&#39;")}')">📷<span>Weka picha</span></button>`;
+  return p ? `<button type="button" class="${cls}" title="Badilisha au ondoa picha" onclick="event.stopPropagation();openPhotoTaker('${jsArg(name)}')"><img src="${p}" alt="" loading="lazy"></button>`
+    : `<button type="button" class="${cls} ph-empty" title="Piga picha ya bidhaa hii" onclick="event.stopPropagation();openPhotoTaker('${jsArg(name)}')">📷<span>Weka picha</span></button>`;
 }
 function openPhotoTaker(name) { UI.photoTaker = { name: name || "", data: "", busy: false, msg: "" }; rerender(); setTimeout(() => { const el = document.getElementById("pt-name"); if (el && !name) el.focus(); }, 50); }
 function closePhotoTaker() { UI.photoTaker = null; rerender(); }
@@ -2999,7 +3001,7 @@ function renderPhotoTaker() {
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
       <button class="btn btn-primary" onclick="takePhotoNow()">📷 ${t.data || existing ? "Piga tena" : "Piga picha"}</button>
       ${t.data ? `<button class="btn btn-primary" style="background:#14a37f" ${t.busy ? "disabled" : ""} onclick="savePhotoTaker()">💾 ${t.busy ? "Inahifadhi…" : "Hifadhi"}</button>` : ""}
-      ${existing && !t.data ? `<button class="btn btn-ghost" onclick="removePhoto('${esc(t.name).replace(/'/g, "&#39;")}')">🗑️ Ondoa</button>` : ""}
+      ${existing && !t.data ? `<button class="btn btn-ghost" onclick="removePhoto('${jsArg(t.name)}')">🗑️ Ondoa</button>` : ""}
       <button class="btn btn-ghost" onclick="closePhotoTaker()">Funga</button>
     </div>
   </div></div></div>`;
@@ -3088,14 +3090,14 @@ function addProduct() {
 // Rename a product everywhere it is linked by name: stock items (Dukani + Godown), its photo,
 // and the POS wholesale price. Past sales keep the name they were recorded with.
 function renameProduct(prod, newName) {
-  const oldName = prod.name, oldL = oldName.trim().toLowerCase(), newL = newName.trim().toLowerCase();
+  const oldName = prod.name, oldL = normName(oldName), newL = normName(newName);
   if (!newName || oldL === newL && oldName === newName) return true;
-  if (oldL !== newL && STATE.products.some((x) => !x.deleted && x.id !== prod.id && x.name.trim().toLowerCase() === newL)) {
+  if (oldL !== newL && STATE.products.some((x) => !x.deleted && x.id !== prod.id && normName(x.name) === newL)) {
     alert("Kuna bidhaa nyingine yenye jina \"" + newName + "\" tayari."); return false;
   }
   STATE.products = STATE.products.map((x) => (x.id === prod.id ? { ...x, name: newName } : x));
   let stockChanged = false;
-  STATE.stockItems = STATE.stockItems.map((it) => (it.name.trim().toLowerCase() === oldL ? (stockChanged = true, { ...it, name: newName }) : it));
+  STATE.stockItems = STATE.stockItems.map((it) => (normName(it.name) === oldL ? (stockChanged = true, { ...it, name: newName }) : it));
   if (stockChanged) saveStockItems();
   // photo follows the new name
   const pic = photoOf(oldName);
@@ -3183,7 +3185,7 @@ function renderProductsByLetter(active) {
               <div class="tc-price">${fmt(p.price)}</div>
               <div class="tc-sub">Buy ${p.buyPrice != null ? fmt(p.buyPrice) : "—"}${p.buyPrice != null && Number(p.price) > 0 ? ` · <strong style="color:${p.price - p.buyPrice >= 0 ? "var(--green)" : "#dc2636"}">${p.price - p.buyPrice >= 0 ? "Profit" : "Loss"} ${fmt(Math.abs(p.price - p.buyPrice))}</strong>` : ""}</div>
               <div class="tc-actions">
-                <button class="icon-btn" title="Picha" onclick="openPhotoTaker('${esc(p.name).replace(/'/g, "&#39;")}')">📷</button>
+                <button class="icon-btn" title="Picha" onclick="openPhotoTaker('${jsArg(p.name)}')">📷</button>
                 <button class="icon-btn" style="color:#1677ff" onclick="fungua('editingProductId','${p.id}')">✏️</button>
                 <button class="icon-btn" onclick="trashProduct('${p.id}')">🗑️</button>
               </div>
@@ -3382,7 +3384,7 @@ function renderDashboard() {
   const who = (STATE.settings && STATE.settings.ownerName) || "Eric";
   const lock = `<button class="db-lockw" onclick="setPage('reports')">${dbIc("lock", "db-ico-s")} Fungua kwa password ya ripoti</button>`;
   const kpi = (tone, icon, label, value, sub) => `<div class="db-kc ${tone}"><div class="db-kt">${dbIc(icon)}</div><div class="db-kb"><div class="db-kl">${label}</div><div class="db-kv">${value}</div><div class="db-ks">${sub}</div></div></div>`;
-  const nameJs = (n) => esc(n).replace(/'/g, "&#39;");
+  const nameJs = jsArg;
 
   return `<div class="db">
   <section class="db-hero">
@@ -3815,14 +3817,24 @@ function saveEditedSale(id) {
   if (!newQty || newQty <= 0 || !newPrice || newPrice <= 0) return;
   const sale = STATE.sales.find((s) => s.id === id);
   if (!sale) return;
-  const item = STATE.stockItems.find((it) => it.id === sale.itemId);
-  if (item) {
-    const otherUsed = STATE.stockMovements.filter((m) => m.itemId === item.id && m.id !== sale.movementId)
-      .reduce((s2, m) => s2 + (m.type === "in" ? m.qty : -m.qty), 0);
-    if (newQty > otherUsed) { UI.saleMsg = { ok: false, text: `Not enough stock — only ${otherUsed} available.` }; return rerender(); }
+  // v133: stock inahesabiwa na mauzo ya POS pia; ukibadili jina la bidhaa, stock inahama kwenda bidhaa sahihi
+  let item = STATE.stockItems.find((it) => it.id === sale.itemId);
+  const renamed = normName(f.itemName) !== normName(sale.itemName);
+  if (renamed) {
+    if (!f.itemName.trim() || !inProducts(f.itemName)) { UI.saleMsg = { ok: false, text: `⛔ "${f.itemName.trim()}" haipo kwenye Products.` }; return rerender(); }
+    item = saleStockItem({ store: sale.store || "dukani" }, f.itemName);
+    if (!item) { UI.saleMsg = { ok: false, text: `"${f.itemName.trim()}" haipo kwenye stock ya ${sale.store === "godown" ? "Godown" : "Dukani"}.` }; return rerender(); }
   }
-  STATE.stockMovements = STATE.stockMovements.map((m) => (m.id === sale.movementId ? { ...m, qty: newQty } : m));
-  STATE.sales = STATE.sales.map((s) => (s.id === id ? { ...s, customer: f.customer.trim(), itemName: f.itemName.trim(), sellPrice: newPrice, qty: newQty, total: newPrice * newQty } : s));
+  const mv = STATE.stockMovements.find((m) => m.id === sale.movementId);
+  if (item && mv) {
+    const available = qtyOf(item.id) + (mv.itemId === item.id ? Number(mv.qty) || 0 : 0);
+    const more = mv.itemId !== item.id || newQty > Number(mv.qty);
+    if (more && newQty > available) { UI.saleMsg = { ok: false, text: `Not enough stock — only ${available} available.` }; return rerender(); }
+  }
+  const customer = f.customer.trim();
+  const moved = renamed ? { itemId: item.id, buyPrice: buyPriceOf(item) } : {};
+  STATE.stockMovements = STATE.stockMovements.map((m) => (m.id === sale.movementId ? { ...m, ...moved, qty: newQty, price: newPrice, customer } : m));
+  STATE.sales = STATE.sales.map((s) => (s.id === id ? { ...s, ...moved, customer, itemName: renamed ? canonName(item.name) : s.itemName, sellPrice: newPrice, qty: newQty, total: newPrice * newQty } : s));
   saveStockMovements();
   saveSales();
   UI.editingSaleId = null;
@@ -4990,7 +5002,7 @@ function renderDuplicateBanner(kind) {
     ${groups.map(([key, list]) => `
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 0;border-top:1px dashed var(--line)">
         <span style="font-size:12.5px"><strong>${esc(list[0].name)}</strong> — accounts ${list.length} · balance ${fmt(list.reduce((s, e) => s + balanceOf(e), 0))}</span>
-        <button class="btn btn-sm btn-primary" onclick="mergeAccounts('${kind}','${esc(key).replace(/'/g, "&#39;")}')">🔗 Unganisha</button>
+        <button class="btn btn-sm btn-primary" onclick="mergeAccounts('${kind}','${jsArg(key)}')">🔗 Unganisha</button>
       </div>`).join("")}
     ${groups.length > 1 ? `<button class="btn btn-sm btn-ghost" style="margin-top:6px" onclick="mergeAllDuplicates('${kind}')">🔗 Unganisha zote</button>` : ""}
   </div>`;
@@ -5540,8 +5552,8 @@ function buyPriceOf(item) {
 }
 // Copies a buying price everywhere the same item name appears (Products + both stores).
 function setBuyPriceEverywhere(name, price) {
-  const n = name.trim().toLowerCase();
-  STATE.stockItems = STATE.stockItems.map((it) => (it.name.toLowerCase() === n ? { ...it, buyPrice: price } : it));
+  const n = normName(name);
+  STATE.stockItems = STATE.stockItems.map((it) => (normName(it.name) === n ? { ...it, buyPrice: price } : it));
   let p = productByName(name);
   if (p) {
     STATE.products = STATE.products.map((x) => (x.id === p.id ? { ...x, buyPrice: price } : x));
@@ -5970,14 +5982,14 @@ async function pdfReceived() {
 
 
 function seedAllProducts(store) {
-  const existingNames = new Set(storeItems(store).map((it) => it.name.toLowerCase()));
+  const existingNames = new Set(storeItems(store).map((it) => normName(it.name)));
   let added = 0;
   STATE.products.filter((p) => !p.deleted).forEach((p) => {
-    if (existingNames.has(p.name.toLowerCase())) return;
+    if (existingNames.has(normName(p.name))) return;
     const item = { id: uid(), name: p.name, category: guessCategory(p.name), lowStockLimit: "50", store };
     STATE.stockItems.push(item);
     STATE.stockMovements.push({ id: uid(), itemId: item.id, type: "in", qty: 100, supplier: "", date: todayStr(), price: p.price || null });
-    existingNames.add(p.name.toLowerCase());
+    existingNames.add(normName(p.name));
     added++;
   });
   saveStockItems();
@@ -6286,7 +6298,7 @@ function saveMovementEdit(id) {
     STATE.deliveries = (STATE.deliveries || []).map((d) => {
       if (!(d.rows || []).some((r) => r.movementId === id)) return d;
       touched = true;
-      const rows = d.rows.map((r) => (r.movementId === id ? { ...r, qty, price: updated.price != null ? updated.price : r.price } : r));
+      const rows = d.rows.map((r) => { if (r.movementId !== id) return r; const price = updated.price != null ? updated.price : r.price; return { ...r, qty, price, total: (Number(price) || 0) * qty }; });
       return { ...d, rows, total: rows.reduce((a, r) => a + (Number(r.price) || 0) * (Number(r.qty) || 0), 0) };
     });
     if (touched) saveDeliveries();
@@ -7903,6 +7915,7 @@ function offlineBlocked() {
   "restoreReportRow", "restoreSaleFile", "saveCategory", "saveEditedCharge", "saveEditedSale", "saveLimit", "saveMainExpense",
   "saveMovementEdit", "savePhotoTaker", "saveProductPrice", "seedAllProducts", "submitAddCharge", "submitDelivery",
   "submitDispatchStock", "submitEntry", "submitSale", "trashProduct", "undoReportClear", "mergeSimilarNames", "simDeleteAll", "simDeleteGroup", "deleteZeroSelected", "auditRestore", "auditRestoreOrphan",
+  "saveEditQty", "deleteStockItemFull", "saveDeliveryComment", "fixNameLinks", "orphanToProduct",
 ].forEach((n) => {
   const fn = window[n];
   if (typeof fn !== "function") return;
