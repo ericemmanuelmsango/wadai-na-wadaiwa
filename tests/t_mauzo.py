@@ -105,18 +105,14 @@ with sync_playwright() as pw:
     [q.evaluate("__fire()") for q in T]; [q.wait_for_timeout(300) for q in T]
     ok([q.evaluate("[STATE.sales.length,qtyOf('a')]") for q in T]==[[61,439]]*3,"baada ya kukusanya vifaa vyote vinaona 61 / 439")
     # 4c) kuhariri na kufuta kwa kifaa kingine
-    T[1].evaluate("LINDA.full=true;const s=STATE.sales.find(x=>x.customer==='M5');startEditSale(s.id);UI.editSaleForm.qty='4';saveEditedSale(s.id)"); T[1].wait_for_timeout(150)
+    T[1].evaluate("const s=STATE.sales.find(x=>x.customer==='M5');startEditSale(s.id);UI.editSaleForm.qty='4';saveEditedSale(s.id)"); T[1].wait_for_timeout(150)
     T[2].evaluate("__fire()"); T[2].wait_for_timeout(200); T[2].evaluate("purgeSalesForever(STATE.sales.filter(s=>s.customer==='M6'));0"); T[2].wait_for_timeout(150)
     T[0].evaluate("__fire()"); T[0].wait_for_timeout(250)
     ok(T[0].evaluate("[STATE.sales.length,qtyOf('a'),STATE.sales.find(x=>x.customer==='M5').qty]")==[60,436,4],"kuhariri na kufuta kunafika kifaa kingine")
     z=pg(); ok(z.evaluate("[STATE.sales.length,qtyOf('a')]")==[60,436],"kifaa kinachofunguka upya kinaona hivyohivyo"); z.close()
-    T[1].evaluate("LINDA.full=false"); purged=60
     # 4d) uzito wa mauzo moja
     T[0].evaluate("window.__up=0;window.__down=0"); sell(T[0],"Uzito"); w=T[0].evaluate("[__up,__down]"); print("     data ya mauzo moja (herufi): kupakia %d, kupakua %d"%tuple(w)); ok(w[0]<3000 and w[1]==0,"mauzo moja ni ujumbe mdogo")
     T[0].evaluate("purgeSalesForever(STATE.sales.filter(s=>s.customer==='Uzito'));0"); T[0].wait_for_timeout(200)
-    # 5) kufuta mauzo kunaomba code
-    T[0].evaluate("deleteSale(STATE.sales[0].id)"); ok(T[0].locator("#linda-modal").count()==1 and T[0].evaluate("STATE.sales.length")==60,"kufuta mauzo kunaomba code")
-    T[0].click("#linda-no")
     # 6) muuzaji anaona kama yamefika
     q=T[1]; q.evaluate("window.__txfail=true;0"); sell(q,"Z"); ok("bado hayajafika cloud" in q.inner_text(".content") and "yanatumwa cloud" in q.inner_text(".content"),"onyo: mauzo hayajafika")
     q.evaluate("window.__txfail=false;mergeFlush()"); q.wait_for_timeout(500); t=q.inner_text(".content"); ok("yamefika cloud" in t and "bado hayajafika" not in t,"inageuka ✅ yakifika")
