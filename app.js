@@ -421,6 +421,10 @@ function startSplitListener() {
       if (UI.page === "settings") rerender();
       return;
     }
+    if (chgIncremental(changes)) {
+      UI.sync = { fromCache: snap.metadata.fromCache, pending: snap.metadata.hasPendingWrites, at: new Date() };
+      return;
+    }
     const docs = _DOCS;
     const main = docs.data || {};
     const result = { settings: main.settings };
@@ -450,6 +454,7 @@ function startSplitListener() {
     STATE.posWholePrices = (docs.pos_settings && docs.pos_settings.wholePrices) || {};
     STATE.images = {}; Object.keys(docs).forEach((id) => { const d = docs[id]; if (id.startsWith("pimg_") && d && d.data) STATE.images[d.key || String(d.name || "").trim().toLowerCase()] = d.data; });
     UI.sync = { fromCache: snap.metadata.fromCache, pending: snap.metadata.hasPendingWrites, at: new Date() };
+    chgOverlay(docs, result);                                  // v135: ujumbe mdogo (mauzo/stock) juu ya orodha kubwa
     SPLIT_FIELDS.forEach((f) => mergeSetBase(f, result[f]));   // cloud ilivyo sasa = msingi wa kulinganisha mabadiliko
     mergeOverlayPending(result);                              // mabadiliko ya kifaa hiki yasiyofika bado yabaki kwenye skrini
     applyCloudData(result);
@@ -640,36 +645,180 @@ function mergeOverlayPending(result) { SPLIT_FIELDS.forEach((f) => { if (mergeHa
 /* 🔒 MKUPUO MMOJA: mabadiliko YOTE yanayosubiri (bidhaa, idadi, products, mzigo…) yanatumwa
    ndani ya transaction MOJA — yote yanafika cloud, au hakuna kinachofika (yanabaki ⏳ na kujaribiwa tena).
    Hakuna tena mzigo uliofika nusu (bidhaa bila idadi, au mzigo bila stock). */
-let _flushP = null, _flushAgain = false, _flushRetry = null;
-function mergeFlush() {
-  if (_flushP) { _flushAgain = true; return _flushP; }
-  const fields = SPLIT_FIELDS.filter((f) => mergeHasPending(f));
-  if (!fields.length || !colRef) return Promise.resolve();
-  const sent = {}, merged = {}, partsOut = {};
-  fields.forEach((f) => { sent[f] = JSON.parse(JSON.stringify(MERGE_PENDING[f])); });
-  clearTimeout(_flushRetry);
-  _flushP = db.runTransaction(async (tx) => {
-    // 1) soma kwanza (Firestore inataka reads zote kabla ya writes)
-    const reads = await Promise.all(fields.map(async (f) => {
-      const n = Math.max(KNOWN_PARTS[f] || 0, 1) + 2;
-      const refs = []; for (let i = 0; i < n; i++) refs.push(colRef.doc(f + "__" + i));
-      const snaps = await Promise.all(refs.map((r) => tx.get(r)));
-      // v134: cloud ina sehemu nyingi kuliko kifaa hiki kinavyojua? soma zote — zamani zilizobaki zilipotea
-      const of = snaps.reduce((m, s) => Math.max(m, s.exists ? Number(s.data().of) || 0 : 0), 0);
-      for (let i = n; i < of; i++) { const ref = colRef.doc(f + "__" + i); refs.push(ref); snaps.push(await tx.get(ref)); }
-      return { f, n: refs.length, refs, snaps };
-    }));
-    // 2) andika kila kitu kwa pamoja
-    reads.forEach(({ f, n, refs, snaps }) => {
-      const parts = snaps.filter((s) => s.exists).map((s) => s.data()).sort((a, b) => a.part - b.part);
-      const of = parts.length ? parts[0].of : 0;
-      const server = parts.length ? [].concat(...parts.filter((p) => p.of === of).map((p) => p.items || [])) : (STATE[f] || []);
-      merged[f] = mergeApply(server, sent[f]);
-      const chunks = chunkList(merged[f]);
-      chunks.forEach((items, i) => tx.set(colRef.doc(f + "__" + i), { part: i, of: chunks.length, items }));
-      for (let i = chunks.length; i < n; i++) if (snaps[i] && snaps[i].exists) tx.delete(refs[i]);
-      partsOut[f] = chunks.length;
+/* ⚡ v135 — UJUMBE MDOGO (chg_*)
+   Zamani kila mauzo yalipakua na kupakia upya orodha NZIMA ya mauzo na ya stock. Internet ya kawaida +
+   vifaa kadhaa = vinazuiana, vinarudia, data zinachelewa. Sasa kila save ya mauzo/stock/mzigo ni hati moja
+   ndogo (chg_...) yenye mabadiliko yake tu: hazizuiani, na kila hati inafika yote au haifiki kabisa.
+   Kifaa kimoja, mfumo ukiwa umetulia, kinazikusanya ndani ya orodha kubwa (chgFold).
+   entries na products bado zinatumia transaction kwa sababu EE.POS nayo inaziandika. */
+const CHG_FIELDS = ["sales", "stockMovements", "stockItems", "deliveries"];
+let CHG_ON = true, _flushP = null, _chgRetry = null, _chgSeq = 0, _chgMax = 0;
+const _INF = new Map();      // "sehemu|id" -> JSON iliyotumwa inayosubiri uthibitisho ("D" = kufuta)
+const _CHG = {};             // id ya hati -> { ts, d }
+const CHG_BYTES = 600000;
+function chgTs(x) { const t = x && x.ts; return t == null ? null : typeof t === "number" ? t : (t.seconds || 0) * 1e6 + Math.floor((t.nanoseconds || 0) / 1000); }
+function chgRead(id, doc) {
+  let c = _CHG[id];
+  if (!c) { let d = {}; try { d = JSON.parse(doc.j || "{}"); } catch (e) {} c = _CHG[id] = { d }; }
+  c.ts = chgTs(doc);         // null = ya kifaa hiki, bado haijathibitishwa -> ndiyo mpya kuliko zote
+  return c;
+}
+function chgSorted(docs) {
+  return Object.keys(docs).filter((id) => id.startsWith("chg_")).map((id) => ({ id, c: chgRead(id, docs[id]) }))
+    .sort((a, b) => (a.c.ts == null ? Infinity : a.c.ts) - (b.c.ts == null ? Infinity : b.c.ts) || (a.id < b.id ? -1 : 1));
+}
+// inaunganisha ujumbe kwa mpangilio wa cloud: wa mwisho ndiyo unaobaki
+function chgCombine(list) {
+  const out = {};
+  list.forEach(({ c }) => Object.keys(c.d).forEach((f) => {
+    const p = out[f] || (out[f] = { ups: {}, dels: {} }), s = c.d[f];
+    Object.keys(s.ups || {}).forEach((id) => { p.ups[id] = s.ups[id]; delete p.dels[id]; });
+    Object.keys(s.dels || {}).forEach((id) => { p.dels[id] = true; delete p.ups[id]; });
+  }));
+  return out;
+}
+function chgOverlay(docs, result) {
+  const list = chgSorted(docs);
+  const live = new Set(list.map((x) => x.id)); Object.keys(_CHG).forEach((id) => { if (!live.has(id)) delete _CHG[id]; });
+  _chgMax = list.reduce((m, x) => Math.max(m, x.c.ts || 0), 0);
+  const p = chgCombine(list);
+  Object.keys(p).forEach((f) => { result[f] = mergeApply(result[f] || [], p[f]); });
+}
+// Ujumbe mpya tu umefika -> ongeza huo tu, bila kujenga upya data zote (tablet dhaifu)
+function chgIncremental(changes) {
+  if (!changes || !changes.length || !STATE_LOADED) return false;
+  const ch = changes.filter((c) => !c.doc.id.startsWith("dev_"));
+  if (!ch.length || !ch.every((c) => c.doc.id.startsWith("chg_") && c.type !== "removed")) return false;
+  if (!CHG_FIELDS.every((f) => MERGE_BASE[f])) return false;
+  const fresh = [];
+  for (const c of ch) {
+    const id = c.doc.id, known = !!_CHG[id], x = chgRead(id, _DOCS[id]);
+    if (x.ts != null && x.ts < _chgMax && !known) { delete _CHG[id]; return false; }   // imechelewa njiani -> jenga upya kwa mpangilio
+    if (x.ts != null) _chgMax = Math.max(_chgMax, x.ts);
+    if (!known) fresh.push({ id, c: x });
+  }
+  if (!fresh.length) return true;                              // uthibitisho wa ujumbe tuliokwisha uingiza
+  fresh.sort((a, b) => (a.c.ts == null ? Infinity : a.c.ts) - (b.c.ts == null ? Infinity : b.c.ts) || (a.id < b.id ? -1 : 1));
+  const p = chgCombine(fresh);
+  Object.keys(p).forEach((f) => {
+    const base = MERGE_BASE[f]; if (!base) return;
+    Object.keys(p[f].ups).forEach((id) => base.set(id, JSON.stringify(p[f].ups[id])));
+    Object.keys(p[f].dels).forEach((id) => base.delete(id));
+    STATE[f] = mergeApply(STATE[f], p[f]);
+    if (mergeHasPending(f)) STATE[f] = mergeApply(STATE[f], MERGE_PENDING[f]);
+  });
+  invalidateStock(); invalidateLookups();
+  afterCloudUpdate();
+  return true;
+}
+function chgFlush() {
+  if (!CHG_ON || !colRef || STORAGE_MODE === "legacy") return Promise.resolve();
+  const chunks = [{}]; let size = 0, any = false;
+  const put = (f, id, js) => {
+    if (size + js.length > CHG_BYTES && size) { chunks.push({}); size = 0; }
+    const o = chunks[chunks.length - 1], p = o[f] || (o[f] = { ups: {}, dels: {} });
+    if (js === "D") p.dels[id] = true; else p.ups[id] = JSON.parse(js);
+    size += js.length + 20; any = true; _INF.set(f + "|" + id, js);
+  };
+  CHG_FIELDS.forEach((f) => {
+    const p = MERGE_PENDING[f]; if (!p) return;
+    Object.keys(p.ups).forEach((id) => { const js = JSON.stringify(p.ups[id]); if (_INF.get(f + "|" + id) !== js) put(f, id, js); });
+    Object.keys(p.dels).forEach((id) => { if (_INF.get(f + "|" + id) !== "D") put(f, id, "D"); });
+  });
+  if (!any) return Promise.resolve();
+  const batch = db.batch(), stamp = Date.now().toString(36).padStart(9, "0");
+  chunks.forEach((d) => batch.set(colRef.doc("chg_" + stamp + "_" + String(++_chgSeq).padStart(5, "0") + "_" + Math.random().toString(36).slice(2, 8)),
+    { kind: "chg", ts: firebase.firestore.FieldValue.serverTimestamp(), ver: APP_VERSION, j: JSON.stringify(d) }));
+  const each = (cb) => chunks.forEach((d) => Object.keys(d).forEach((f) => {
+    Object.keys(d[f].ups).forEach((id) => cb(f, id, JSON.stringify(d[f].ups[id])));
+    Object.keys(d[f].dels).forEach((id) => cb(f, id, "D"));
+  }));
+  // msingi unajua mara moja kilichotumwa (save inayofuata ilinganishe na hiki)
+  each((f, id, js) => { const b = MERGE_BASE[f]; if (b) { if (js === "D") b.delete(id); else b.set(id, js); } });
+  return batch.commit().then(() => {
+    let show = false;
+    each((f, id, js) => {
+      if (_INF.get(f + "|" + id) === js) _INF.delete(f + "|" + id);
+      const p = MERGE_PENDING[f]; if (!p) return;
+      if (js === "D") delete p.dels[id];
+      else if (p.ups[id] && JSON.stringify(p.ups[id]) === js) delete p.ups[id];
+      if (f === "sales" || f === "deliveries") show = true;
     });
+    mergePersist(); onSaveSuccess();
+    if (show) softRerender(50);                                // ⏳ → ✅
+  }).catch((err) => {
+    each((f, id, js) => { if (_INF.get(f + "|" + id) === js) _INF.delete(f + "|" + id); });
+    if (err && err.code === "permission-denied") CHG_ON = false;   // rules haziruhusu hati mpya -> rudi njia ya transaction
+    else onSaveError(err);
+    clearTimeout(_chgRetry); _chgRetry = setTimeout(() => mergeFlush(), CHG_ON ? 15000 : 100);
+  });
+}
+function mergeFlush() {
+  const p = Promise.all([chgFlush(), mergeFlushTx()]);
+  _flushP = p; p.then(() => { if (_flushP === p) _flushP = null; });
+  return p;
+}
+/* Kusanya ujumbe mdogo ndani ya orodha kubwa. Transaction moja: orodha mpya + kufuta ujumbe uliokusanywa —
+   vyote au hakuna. Vifaa viwili vikijaribu pamoja, wa pili anakuta hati hazipo na anaziruka. */
+let _foldP = null, _foldTry = 0;
+function chgFold() {
+  if (_foldP || !colRef) return _foldP || Promise.resolve();
+  const ready = []; let bytes = 0;
+  for (const x of chgSorted(_DOCS)) {
+    if (x.c.ts == null || ready.length >= 200 || bytes > 3000000) break;
+    ready.push(x); bytes += (_DOCS[x.id].j || "").length;
+  }
+  if (!ready.length) return Promise.resolve();
+  _foldP = db.runTransaction(async (tx) => {
+    const here = await Promise.all(ready.map((x) => tx.get(colRef.doc(x.id))));
+    const list = ready.filter((x, i) => here[i].exists);
+    if (!list.length) return;
+    const p = chgCombine(list), reads = [];
+    for (const f of Object.keys(p)) reads.push(await txReadParts(tx, f));
+    reads.forEach((rd) => txWriteParts(tx, rd, mergeApply(rd.server, p[rd.f])));
+    list.forEach((x) => tx.delete(colRef.doc(x.id)));
+  }).catch(() => {}).then(() => { _foldP = null; });
+  return _foldP;
+}
+setInterval(() => {
+  if (!STATE_LOADED || document.hidden || !CHG_ON || STORAGE_MODE === "legacy" || eeOffline() || anyPending() || (UI.sync && UI.sync.fromCache)) return;
+  const ids = Object.keys(_DOCS).filter((id) => id.startsWith("chg_"));
+  if (!ids.length || Date.now() < _foldTry) return;
+  const oldest = ids.reduce((m, id) => Math.min(m, chgTs(_DOCS[id]) || Infinity), Infinity) / 1000;
+  const weak = EE_LITE || DEV.quality(DEV.net()) !== "nzuri";   // computer yenye internet nzuri ndiyo inaanza
+  if (ids.length < (weak ? 150 : 60) && !(Date.now() - oldest > (weak ? 40 : 12) * 60000)) return;
+  _foldTry = Date.now() + 120000;
+  setTimeout(() => { if (!anyPending()) chgFold(); }, Math.random() * 45000);   // vifaa visianze kwa sekunde moja
+}, 60000);
+// soma/andika orodha kubwa ndani ya transaction
+async function txReadParts(tx, f) {
+  const n = Math.max(KNOWN_PARTS[f] || 0, 1) + 2;
+  const refs = []; for (let i = 0; i < n; i++) refs.push(colRef.doc(f + "__" + i));
+  const snaps = await Promise.all(refs.map((r) => tx.get(r)));
+  // v134: cloud ina sehemu nyingi kuliko kifaa hiki kinavyojua? soma zote — zamani zilizobaki zilipotea
+  const max = snaps.reduce((m, s) => Math.max(m, s.exists ? Number(s.data().of) || 0 : 0), 0);
+  for (let i = n; i < max; i++) { const ref = colRef.doc(f + "__" + i); refs.push(ref); snaps.push(await tx.get(ref)); }
+  const parts = snaps.filter((s) => s.exists).map((s) => s.data()).sort((a, b) => a.part - b.part);
+  const of = parts.length ? parts[0].of : 0;
+  return { f, refs, snaps, server: parts.length ? [].concat(...parts.filter((p) => p.of === of).map((p) => p.items || [])) : (STATE[f] || []) };
+}
+function txWriteParts(tx, rd, list) {
+  const chunks = chunkList(list);
+  chunks.forEach((items, i) => tx.set(colRef.doc(rd.f + "__" + i), { part: i, of: chunks.length, items }));
+  for (let i = chunks.length; i < rd.refs.length; i++) if (rd.snaps[i] && rd.snaps[i].exists) tx.delete(rd.refs[i]);
+  return chunks.length;
+}
+let _txP = null, _txAgain = false, _txRetry = null;
+function mergeFlushTx() {
+  if (_txP) { _txAgain = true; return _txP; }
+  const fields = SPLIT_FIELDS.filter((f) => mergeHasPending(f) && !(CHG_ON && CHG_FIELDS.includes(f)));
+  if (!fields.length || !colRef) return Promise.resolve();
+  const sent = {}, partsOut = {};
+  fields.forEach((f) => { sent[f] = JSON.parse(JSON.stringify(MERGE_PENDING[f])); });
+  clearTimeout(_txRetry);
+  _txP = db.runTransaction(async (tx) => {
+    const reads = await Promise.all(fields.map((f) => txReadParts(tx, f)));
+    reads.forEach((rd) => { partsOut[rd.f] = txWriteParts(tx, rd, mergeApply(rd.server, sent[rd.f])); });
   }).then(() => {
     let deliveryArrived = false;
     fields.forEach((f) => {
@@ -695,12 +844,12 @@ function mergeFlush() {
     if (deliveryArrived || (sent.sales && Object.keys(sent.sales.ups).length)) softRerender(50);   // ⏳ → ✅ kwenye mizigo na mauzo
   }).catch((err) => {
     onSaveError(err);
-    _flushRetry = setTimeout(() => mergeFlush(), 15000);   // jaribu tena mtandao ukirudi
+    _txRetry = setTimeout(() => mergeFlushTx(), 15000);   // jaribu tena mtandao ukirudi
   }).finally(() => {
-    _flushP = null;
-    if (_flushAgain) { _flushAgain = false; mergeFlush(); }
+    _txP = null;
+    if (_txAgain) { _txAgain = false; mergeFlushTx(); }
   });
-  return _flushP;
+  return _txP;
 }
 // Je, mzigo huu bado haujafika cloud?
 function isDeliveryPending(id) { const p = MERGE_PENDING.deliveries; return !!(p && p.ups && p.ups[id]); }
@@ -717,7 +866,7 @@ function mergeStage(f) {
   local.forEach((x) => {
     const id = String(x.id); here.add(id);
     const js = JSON.stringify(x);
-    if (base.get(id) === js) { if (p.ups[id]) delete p.ups[id]; }   // imerudi kama cloud
+    if (base.get(id) === js) { if (p.ups[id] && _INF.get(f + "|" + id) !== js) delete p.ups[id]; }   // imerudi kama cloud
     else if (JSON.stringify(p.ups[id]) !== js) { p.ups[id] = JSON.parse(js); delete p.dels[id]; }
   });
   base.forEach((_, id) => { if (!here.has(id) && !p.dels[id]) { p.dels[id] = true; delete p.ups[id]; } });
@@ -788,6 +937,7 @@ function reloadFromCloud() {
           const mine = Object.keys(docs).filter((id) => id.startsWith(f + "__")).map((id) => docs[id]).sort((x, y) => x.part - y.part);
           result[f] = mine.length ? [].concat(...mine.map((p) => p.items || [])) : (main[f] || []);
         });
+        chgOverlay(docs, result);
         return result;
       })
     : docRef.get({ source: "server" }).then((doc) => (doc.exists ? doc.data() : {}));
@@ -7932,7 +8082,7 @@ function renderFullAudit() {
 function eeOffline() {
   if (navigator.onLine === false) return true;
   const s = typeof LIVE !== "undefined" && LIVE.since ? LIVE.since() : 0;
-  return !!(s && STATE_LOADED && Date.now() - s > 15000);   // cloud haijaunganika >15s
+  return !!(s && STATE_LOADED && Date.now() - s > 60000);   // cloud haijaunganika >60s (15s ilizuia mauzo kwenye internet ya polepole)
 }
 function eeToast(text, bad) {
   let t = document.getElementById("ee-toast");
@@ -8010,7 +8160,7 @@ function offlineBlocked() {
    ===================================================================== */
 (function () {
   const mine = (() => { const s = [...document.scripts].map((x) => x.src).find((x) => /app\.js\?v=/.test(x)); const m = s && s.match(/\?v=([\w.-]+)/); return m ? m[1] : null; })();
-  let newVer = null, lastInput = 0;
+  let newVer = null, newAt = 0, lastInput = 0;
   ["input", "keydown", "pointerdown"].forEach((ev) => document.addEventListener(ev, () => { lastInput = Date.now(); }, true));
 
   const foot = document.createElement("div");
@@ -8024,7 +8174,7 @@ function offlineBlocked() {
   function busySending() { return !!_flushP || Object.keys(MERGE_PENDING).some((f) => mergeHasPending(f)); }
   function reloadNow(manual) {
     if (eeOffline()) { eeToast("📵 Hakuna mtandao — subiri mtandao urudi kabla ya kureload.", true); return; }
-    if (manual && busySending()) { eeToast("⏳ Data bado zinatumwa cloud — subiri sekunde chache, kisha jaribu tena.", true); mergeFlush(); return; }
+    if (busySending() && !mergePersist()) return;            // zihifadhiwe kwenye kifaa kwanza; zitatumwa baada ya kufunguka
     try { window.__rasimuSave && window.__rasimuSave(); } catch (e) {}
     try { sessionStorage.setItem("ee_rasimu_auto", "1"); } catch (e) {}
     window.__eeReloading = true;
@@ -8032,7 +8182,7 @@ function offlineBlocked() {
   }
   function tryAuto() {
     if (!newVer) return;
-    if (eeOffline() || busySending()) return;            // subiri mtandao + data zifike kwanza
+    if (eeOffline() || (busySending() && Date.now() - newAt < 60000)) return;   // subiri data dakika 1 tu, usikwame
     if (Date.now() - lastInput < 20000) return;          // unaandika — subiri uache
     const a = document.activeElement;
     if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && Date.now() - lastInput < 60000) return;
@@ -8042,7 +8192,7 @@ function offlineBlocked() {
     if (!mine || newVer || navigator.onLine === false) return Promise.resolve();
     return fetch(location.pathname + "?nocache=" + Date.now(), { cache: "no-store" }).then((r) => (r.ok ? r.text() : "")).then((html) => {
       const m = html.match(/app\.js\?v=([\w.-]+)/);
-      if (m && m[1] !== mine) { newVer = m[1]; paint(); tryAuto(); }
+      if (m && m[1] !== mine) { newVer = m[1]; newAt = Date.now(); paint(); tryAuto(); }
     }).catch(() => {});
   }
   function mount() { if (!document.body) return setTimeout(mount, 200); document.body.appendChild(foot); paint(); }
