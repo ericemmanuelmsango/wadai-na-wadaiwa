@@ -7481,7 +7481,7 @@ const DEV = (function () {
     const r = ref(); if (!r) return;
     const t0 = Date.now(); st.lastBeat = t0;
     const doc = { kind: "device", id, app: APP, label: label(), type, os, browser: br, user: "" || "", ver: APP_VERSION, lastSeen: t0, online: true, leftAt: null,
-      sessionStart: (sessions[sessions.length - 1] || {}).in || t0, sessions, net: net(), pending: !!((UI.sync && UI.sync.pending)), ...(extra || {}) };
+      sessionStart: (sessions[sessions.length - 1] || {}).in || t0, sessions, net: net(), pending: !!(((UI.sync && UI.sync.pending) || anyPending())), ...(extra || {}) };
     const wasOn = navigator.onLine !== false;   // kasi inapimwa tu ikiwa ilianza na internet (si muda wa kusubiri offline)
     r.set(doc, { merge: true }).then(() => { if (wasOn && navigator.onLine !== false) { st.writeMs = Date.now() - t0; st.writeAt = Date.now(); } }).catch(() => {});
   }
@@ -7500,7 +7500,7 @@ const DEV = (function () {
 
   // ---------- onyo la internet dhaifu (nje ya #app, halifutwi na render)
   function banner() {
-    const q = eeOffline() ? "offline" : quality(net()); const rawPend = !!((UI.sync && UI.sync.pending));
+    const q = eeOffline() ? "offline" : quality(net()); const rawPend = !!(((UI.sync && UI.sync.pending) || anyPending()));
     if (rawPend) { if (!st.pendSince) st.pendSince = Date.now(); } else st.pendSince = 0;
     const pend = rawPend && Date.now() - st.pendSince > 15000;   // data zimekaa >15s bila kufika (si kila mauzo madogo)
     let b = document.getElementById("dev-net-bar");
@@ -7542,7 +7542,7 @@ const DEV = (function () {
     }).join("");
     const myQ = quality(net());
     return `<div class="panel settings-panel" style="margin-top:16px"><h3>📱 Vifaa vinavyotumia mfumo</h3>
-      <p style="font-size:12.5px;margin:4px 0 10px">Kifaa hiki: internet ${QL[myQ]}${st.writeMs != null ? " · kuhifadhi kunachukua " + (st.writeMs / 1000).toFixed(1) + "s" : ""} · ${(UI.sync && UI.sync.pending) ? "⏳ kuna data zinasubiri kutumwa" : "✓ data zote zimefika cloud"}
+      <p style="font-size:12.5px;margin:4px 0 10px">Kifaa hiki: internet ${QL[myQ]}${st.writeMs != null ? " · kuhifadhi kunachukua " + (st.writeMs / 1000).toFixed(1) + "s" : ""} · ${((UI.sync && UI.sync.pending) || anyPending()) ? "⏳ kuna data zinasubiri kutumwa" : "✓ data zote zimefika cloud"}
         <button class="btn btn-ghost" style="padding:4px 10px;font-size:12px;margin-left:6px" onclick="DEV.flush()">🔄 Tuma data sasa</button></p>
       <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:12.5px"><thead><tr style="text-align:left;opacity:.7"><th style="padding:6px">Kifaa</th><th style="padding:6px">Aliingia</th><th style="padding:6px">Hali / alitoka</th><th style="padding:6px">Internet</th><th style="padding:6px">Data</th><th></th></tr></thead>
       <tbody>${body || `<tr><td colspan="6" style="padding:10px;opacity:.7">Bado hakuna taarifa - vifaa vitaonekana baada ya kufunguliwa (dakika 1).</td></tr>`}</tbody></table></div>
@@ -7557,7 +7557,9 @@ const DEV = (function () {
     try { db.enableNetwork().catch(() => {}); } catch (e) {}
     try { mergeFlush(); } catch (e) {}
     const t = setTimeout(() => done("Bado inatuma (internet ni dhaifu). Acha app wazi - itamaliza yenyewe."), 15000);
-    db.waitForPendingWrites().then(() => { clearTimeout(t); beat(); done("✅ Data zote zimefika cloud."); }).catch(() => { clearTimeout(t); done("Imeshindwa kuthibitisha - jaribu tena baadaye."); });
+    // ✅ inasemwa tu kama foleni ya kifaa hiki ni tupu kabisa
+    const empty = () => new Promise((res) => { const iv = setInterval(() => { if (!anyPending()) { clearInterval(iv); res(); } }, 300); setTimeout(() => clearInterval(iv), 180000); });
+    db.waitForPendingWrites().then(empty).then(() => { clearTimeout(t); beat(); rerender(); done("✅ Data zote za kifaa hiki zimefika cloud."); }).catch(() => { clearTimeout(t); done("Imeshindwa kuthibitisha - jaribu tena baadaye."); });
   }
   return { id, load, panel, beat, rename, remove, flush, quality, net };
 })();
