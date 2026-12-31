@@ -44,6 +44,7 @@ runTransaction:async(fn)=>{if(window.__txfail)throw new Error('net');for(let t=0
 const user={uid:'a',isAnonymous:true};const auth={currentUser:user,onAuthStateChanged:cb=>{setTimeout(()=>cb(user),0);return()=>{}},signInAnonymously:nop};
 const fs=()=>db;fs.FieldValue={delete:()=>null,serverTimestamp:()=>({__sv:1})};window.firebase={initializeApp(){},firestore:fs,auth:()=>auth,apps:[]};})();'''
 fails = []
+UIM = lambda q: q.evaluate("(UI.saleMsg||{}).text||''")
 def ok(c, m):
     print(("OK   " if c else "FAIL ") + m)
     if not c: fails.append(m)
@@ -123,4 +124,18 @@ with sync_playwright() as pw:
     # 8) rules zikikataa hati mpya -> njia ya transaction
     A.evaluate("""()=>{const b=db.batch;db.batch=()=>{const x=b();return{set:x.set,delete:x.delete,commit:()=>Promise.reject(Object.assign(new Error('no'),{code:'permission-denied'}))}}}"""); sell(A,"Njia ya akiba"); A.wait_for_timeout(700)
     ok(len(cloud(A,"sales"))==2 and not A.evaluate("CHG_ON||anyPending()"),"rules zikikataa: njia ya akiba inahifadhi")
+    # 9) v138: usiuze minus
+    q=A; q.evaluate("window.__al=[];window.alert=m=>{__al.push(m)};0")
+    q.evaluate("window.__n=[STATE.sales.length,qtyOf('a')];UI.page='sales';0")
+    F="(rows)=>{const nm=STATE.stockItems.find(i=>i.id==='a').name;UI.saleForm={store:'dukani',customer:'x',date:todayStr(),_day:todayStr(),rows:rows.map((q,i)=>({id:'r'+i,itemName:nm,price:'10',qty:String(q)}))};submitSale();return [STATE.sales.length-__n[0],qtyOf('a')-__n[1]]}"
+    have=q.evaluate("qtyOf('a')")
+    ok(q.evaluate(F,[have+1])==[0,0] and "minus" in UIM(q),"zaidi ya stock: inakataliwa")
+    ok(q.evaluate(F,[have-1,2])==[0,0],"mistari miwili ya bidhaa moja ikizidi: inakataliwa")
+    ok("Stock haitoshi" in q.evaluate("saleRowHint(UI.saleForm,UI.saleForm.rows[0])"),"onyo papo hapo chini ya idadi")
+    n0=q.evaluate("__al.length"); q.evaluate("(h)=>{UI.saleForm.rows=[{id:'r0',itemName:STATE.stockItems.find(i=>i.id==='a').name,price:'10',qty:String(h)}];pickSaleItem('a')}",have); q.wait_for_timeout(100)
+    ok(q.evaluate("UI.saleForm.rows[0].qty")==str(have) and q.evaluate("__al.length")>n0,"kibox hakizidishi stock")
+    ME="""([t,v])=>{const m=STATE.stockMovements.find(m=>m.itemId==='a'&&m.type===t);const mk=(k,val)=>{const e=document.createElement('input');e.id='em-'+k+'-'+m.id;e.value=val;document.body.appendChild(e)};document.querySelectorAll('[id^=em-]').forEach(e=>e.remove());mk('qty',v);mk('date',m.date||'');mk('supplier','');mk('price','');mk('dest',m.destination||'');mk('oprice','10');saveMovementEdit(m.id);return qtyOf('a')}"""
+    ok(q.evaluate(ME,["in","1"])==have and q.evaluate(ME,["out","9999"])==have,"kuhariri rekodi ya stock hakuleti minus")
+    ok(q.evaluate(F,[have])==[1,-have] and q.evaluate("qtyOf('a')")==0,"kuuza yote mpaka 0 kunaruhusiwa")
+    ok(q.evaluate("const s=STATE.sales[STATE.sales.length-1];startEditSale(s.id);UI.editSaleForm.qty=String(s.qty+1);saveEditedSale(s.id);qtyOf('a')")==0,"kuhariri mauzo hakuleti minus")
 print("FAILS",fails); raise SystemExit(1 if fails else 0)

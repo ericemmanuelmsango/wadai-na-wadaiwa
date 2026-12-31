@@ -3724,6 +3724,14 @@ function saleStockItem(f, name) {
   if (all.length < 2) return all[0];
   return all.slice().sort((x, y) => qtyOf(y.id) - qtyOf(x.id))[0];
 }
+/* v138 — USIUZE MINUS: hakuna mauzo wala marekebisho yanayoshusha stock chini ya 0 */
+function saleQtyInForm(f, name, exceptRowId) {
+  const n = normName(name);
+  return f.rows.reduce((a, x) => a + (x.id !== exceptRowId && normName(x.itemName) === n ? Number(x.qty) || 0 : 0), 0);
+}
+function minusMsg(name, available, wanted) {
+  return `⛔ Stock haitoshi: "${name}" imebaki ${Math.max(0, available)}, unataka ${wanted}. Mfumo hauuzi minus.`;
+}
 function saleRowHint(f, r) {
   if (!r.itemName.trim()) return "";
   if (!inProducts(r.itemName)) return notInProductsMsg(r.itemName);
@@ -3735,6 +3743,8 @@ function saleRowHint(f, r) {
   }
   const available = qtyOf(stockItem.id);
   if (available <= 0) return `<span style="color:#dc2636">⚠️ ${available} in stock</span> <button type="button" class="icon-btn" style="font-size:12px" onclick="openItemHistory('${stockItem.id}')">📜 kwa nini?</button>`;
+  const wantedNow = saleQtyInForm(f, r.itemName);
+  if (wantedNow > available) return `<span style="color:#dc2636;font-weight:700">${esc(minusMsg(stockItem.name, available, wantedNow))}</span>`;
   const buyP = buyPriceOf(stockItem);
   const txt = `${available} in stock`;
   if (buyP == null) return txt + " · no buying price on record (set it in Products or when receiving)";
@@ -3823,6 +3833,8 @@ function pickSaleItem(id) {
   const f = UI.saleForm; if (!f) return;
   const it = STATE.stockItems.find((x) => x.id === id); if (!it) return;
   if (!inProducts(it.name)) { alert(`⛔ "${it.name}" haipo kwenye Products.\n\nNenda Products uiongeze (jina lile lile), kisha urudi kuuza.`); return; }
+  const have = qtyOf((saleStockItem(f, it.name) || it).id), want = saleQtyInForm(f, it.name) + 1;
+  if (want > have) { alert(minusMsg(it.name, have, want)); return; }
   const k = it.name.toLowerCase();
   let row = f.rows.find((r) => normName(r.itemName) === normName(k));
   if (row) row.qty = String((Number(row.qty) || 0) + 1);
@@ -4024,10 +4036,10 @@ function saveEditedSale(id) {
     if (!item) { UI.saleMsg = { ok: false, text: `"${f.itemName.trim()}" haipo kwenye stock ya ${sale.store === "godown" ? "Godown" : "Dukani"}.` }; return rerender(); }
   }
   const mv = STATE.stockMovements.find((m) => m.id === sale.movementId);
-  if (item && mv) {
+  if (item && mv) {   // bila rekodi ya stock (mv), kuhariri hakugusi stock
     const available = qtyOf(item.id) + (mv.itemId === item.id ? Number(mv.qty) || 0 : 0);
     const more = mv.itemId !== item.id || newQty > Number(mv.qty);
-    if (more && newQty > available) { UI.saleMsg = { ok: false, text: `Not enough stock — only ${available} available.` }; return rerender(); }
+    if (more && newQty > available) { UI.saleMsg = { ok: false, text: minusMsg(item.name, available, newQty) }; rerender(); alert(UI.saleMsg.text); return; }
   }
   const customer = f.customer.trim();
   const moved = renamed ? { itemId: item.id, buyPrice: buyPriceOf(item) } : {};
@@ -4048,14 +4060,16 @@ function submitSale() {
   const validRows = f.rows.filter((r) => r.itemName.trim() && Number(r.price) > 0 && Number(r.qty) > 0);
   if (validRows.length === 0) { UI.saleMsg = { ok: false, text: "Add at least one item with a price and quantity." }; return rerender(); }
 
-  const wanted = {};
+  const wanted = {}, short = {};
   for (const r of validRows) {
     const stockItem = saleStockItem(f, r.itemName);
     if (!stockItem) { UI.saleMsg = { ok: false, text: `"${r.itemName}" was not found in ${f.store === "godown" ? "Godown" : "Dukani"} stock.` }; return rerender(); }
     wanted[stockItem.id] = (wanted[stockItem.id] || 0) + Number(r.qty);
     const available = qtyOf(stockItem.id);
-    if (wanted[stockItem.id] > available) { UI.saleMsg = { ok: false, text: `Only ${available} of "${r.itemName}" in stock.` }; return rerender(); }
+    if (wanted[stockItem.id] > available) short[stockItem.id] = minusMsg(stockItem.name, available, wanted[stockItem.id]);
   }
+  const shortList = Object.values(short);
+  if (shortList.length) { UI.saleMsg = { ok: false, text: shortList.join("  ") }; rerender(); alert(shortList.join("\n\n")); return; }
 
   const newIds = [];
   validRows.forEach((r) => {
@@ -6481,6 +6495,12 @@ function saveMovementEdit(id) {
   const m = STATE.stockMovements.find((x) => x.id === id);
   if (!m) return;
   const qty = Number(document.getElementById("em-qty-" + id).value) || m.qty;
+  // v138: marekebisho yasishushe stock chini ya 0 (kuongeza iliyotoka, au kupunguza iliyoingia)
+  const nowQ = qtyOf(m.itemId), afterQ = nowQ + (m.type === "in" ? 1 : -1) * (qty - (Number(m.qty) || 0));
+  if (afterQ < 0 && afterQ < nowQ) {
+    alert(`⛔ Haiwezekani: "${(itemById(m.itemId) || {}).name || "bidhaa"}" ina stock ${nowQ}. Ukibadilisha ${m.qty} kuwa ${qty}, stock itakuwa ${afterQ} (minus).`);
+    return;
+  }
   const date = document.getElementById("em-date-" + id).value || m.date;
   const updated = { ...m, qty, date };
   if (m.type === "in") {
@@ -7144,7 +7164,7 @@ function submitDispatchStock() {
   const item = STATE.stockItems.find((it) => normName(it.name) === normName(f.itemName) && (it.store || "dukani") === f.store);
   if (!item) { UI.err = "That item was not found in this store's stock."; return rerender(); }
   const available = qtyOf(item.id);
-  if (qty > available) { UI.err = "Not enough stock available for that quantity."; return rerender(); }
+  if (qty > available) { UI.err = minusMsg(item.name, available, qty); rerender(); alert(UI.err); return; }
   const date = f.date || todayStr();
 
   if (f.mode === "transfer") {
